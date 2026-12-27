@@ -40,6 +40,21 @@ jobs:
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --release --locked
+      # The program contains its data files, so it runs on its own. Tar keeps it executable on Linux.
+      - name: Package
+        shell: bash
+        run: |
+          mkdir dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/sim_gui.exe LICENSE dist/
+          else
+            tar -czf dist/sim_gui.tar.gz LICENSE -C target/release sim_gui
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sim_gui-${{ matrix.os == 'windows-latest' && 'windows' || 'linux' }}-x86_64
+          path: dist
+          if-no-files-found: error
 
   test:
     name: Test (${{ matrix.suite.name }})

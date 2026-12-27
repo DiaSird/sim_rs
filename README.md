@@ -54,6 +54,10 @@ supports Vulkan, DirectX 12 or Metal.
 cargo run --release -p sim_gui
 ```
 
+Ready-made programs for Windows and Linux are attached to each successful run of the
+[CI workflow](https://github.com/DiaSird/sim_rs/actions/workflows/ci.yml), under *Artifacts*.
+Downloading them needs a GitHub account.
+
 1. Choose an aircraft and a method. FVM is the better choice above about Mach 0.7, where shocks form.
 2. Press **Run**. The flow is close to steady after 1000 to 1500 steps.
 3. Choose what the colours show: paint, pressure, speed, temperature or stress.
