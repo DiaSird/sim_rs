@@ -1,0 +1,21 @@
+[package]
+name = "sim_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Aircraft flow, structure data and flight control simulation"
+readme = "../README.md"
+keywords = ["aircraft", "cfd", "simulation"]
+categories = ["science", "simulation"]
+
+[dependencies]
+faer = { version = "0.24.4", default-features = false, features = ["std", "rayon", "sparse-linalg"] }
+glam.workspace = true
+rayon = "1.12"
+serde = { version = "1", features = ["derive"] }
+toml = "1.1"
+wide = "1.8"
+
+[lints]
+workspace = true

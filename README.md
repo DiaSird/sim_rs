@@ -1,0 +1,129 @@
+# sim_rs
+
+An interactive aircraft simulator in Rust. It computes the air flow around an airliner, the stress in
+its structure, the air in its cabin, the state of its engines and its flight under automatic control,
+and shows the results in 3D while they develop.
+
+![Aircraft in its paint](docs/img/overview.png)
+
+## What it does
+
+| Area | Method |
+| --- | --- |
+| Outer flow | Compressible Euler equations with the energy equation, by finite differences (FDM) or finite volumes (FVM). Switch at any time. |
+| Structure | Finite element model of shells and beams, with real window and door openings that show stress concentration |
+| Flight control | Nonlinear six-degree-of-freedom flight, natural modes, transfer functions, autopilot with stability margins |
+| Cabin | Air flow and temperature between the seats |
+| Engine | Turbofan cycle: temperature, pressure, velocity and rotor stress |
+| Checks | Built-in comparison with exact and published solutions |
+
+Aircraft: Boeing 737-800, Boeing 787-8 and Airbus A320-200. A new one needs only a data file, see
+[Adding an aircraft](docs/theory/01-aircraft-modelling.md#18-adding-an-aircraft).
+
+## Pictures
+
+Pressure and speed around a 737-800 at Mach 0.78:
+
+![Pressure](docs/img/pressure.png)
+![Speed](docs/img/speed.png)
+
+Skin temperature, and stress under air loads and cabin pressure:
+
+![Temperature](docs/img/temperature.png)
+![Stress](docs/img/stress.png)
+
+Click the fuselage to open the cabin, or an engine to open the nacelle:
+
+![Cabin](docs/img/cabin.png)
+![Engine](docs/img/engine.png)
+
+The autopilot flies a climb, a turn and an acceleration:
+
+![Flight control](docs/img/flight.png)
+
+The solvers compared with theory:
+
+![Theory check](docs/img/theory.png)
+
+## Getting started
+
+You need a current stable Rust toolchain, a processor with AVX2 and FMA, and a graphics card that
+supports Vulkan, DirectX 12 or Metal.
+
+```sh
+cargo run --release -p sim_gui
+```
+
+1. Choose an aircraft and a method. FVM is the better choice above about Mach 0.7, where shocks form.
+2. Press **Run**. The flow is close to steady after 1000 to 1500 steps.
+3. Choose what the colours show: paint, pressure, speed, temperature or stress.
+4. Drag to rotate, right-drag to move, use the wheel to zoom. Click the fuselage or an engine to look
+   inside.
+
+**Full or half.** The full analysis computes both sides and allows sideslip. The half analysis assumes a
+symmetry plane and takes about half the time.
+
+The interface is in English; switch to Japanese at the top right. All texts are in
+[`gui/translation`](gui/translation).
+
+![Japanese interface](docs/img/japanese.png)
+
+To take the pictures above again:
+
+```sh
+cargo run --release -p sim_gui -- --tour docs/img
+```
+
+## Performance
+
+Measured on a Ryzen 7 5800H (8 cores) with the interactive grid and the whole aircraft:
+
+| | Cells | Flow memory | Steps per second |
+| --- | --- | --- | --- |
+| 737-800 | 1.42 million | 103 MB | 12 to 18 |
+| 787-8 | 1.50 million | 108 MB | 10 to 16 |
+| A320-200 | 1.46 million | 105 MB | 11 to 18 |
+
+The range covers both methods and different runs. Drawing runs in its own thread, so the view stays
+responsive while the flow is computed. To measure your own machine:
+
+```sh
+cargo run --release -p sim_core --example bench
+```
+
+rayon spreads the work over all processor cores and SIMD handles eight cells at a time. Memory is kept
+low by the data layout, about 70 bytes per cell.
+
+## Accuracy
+
+The simulator shows how air, structure and control behave. It is not a design tool.
+
+- Manufacturers do not publish their geometry, structure or control laws. Shapes are rebuilt from
+  dimensions, and many values are estimates. The data files mark them.
+- The flow has no viscosity, so there is no friction and no stall, and **drag is not reliable**.
+- Wing tips are about one cell thick on the interactive grid, so pressures there are coarse.
+- The deformation of the structure does not change the flow.
+- The flight model uses its own estimated coefficients. Take-off and landing are not simulated.
+
+[Verification](docs/theory/07-verification.md) lists the measured differences from theory.
+
+## Documentation
+
+[docs/theory](docs/theory/README.md) explains the equations, the modelling of the aircraft and the
+control theory.
+
+## Layout
+
+- `core` (`sim_core`): solvers and data, without any user interface
+- `gui` (`sim_gui`): the viewer
+
+```sh
+cargo test --release --workspace
+```
+
+Not implemented yet: smoothed particle hydrodynamics (SPH), CUDA and two-way coupling between flow and
+structure.
+
+## Licence
+
+[MIT](LICENSE)

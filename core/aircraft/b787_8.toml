@@ -1,0 +1,125 @@
+# Dimensions in metres, angles in degrees. x runs aft from the nose; z = 0 is the fuselage centreline.
+# Values marked estimated are representative guesses, not manufacturer data.
+id = "b787_8"
+name = "Boeing 787-8"
+reference_area = { value = 377.0, source = "Secondary spec sites; not checked against Boeing D6-58333; other sites list 325 or 360.5" }
+
+[fuselage]
+length = { value = 56.72, source = "Secondary spec sites; not checked against Boeing D6-58333" }
+width = { value = 5.77, source = "Secondary spec sites; not checked against Boeing D6-58333" }
+height = { value = 5.94, source = "Secondary spec sites; not checked against Boeing D6-58333" }
+nose_length = { value = 8.0, source = "Estimate", estimated = true }
+tail_length = { value = 19.0, source = "Estimate", estimated = true }
+tail_rise = { value = 1.6, source = "Estimate", estimated = true }
+
+[wing]
+root_x = { value = 17.5, source = "Estimate", estimated = true }
+root_z = { value = -1.7, source = "Estimate", estimated = true }
+semi_span = { value = 30.06, source = "Secondary spec sites; not checked against Boeing D6-58333; half of 60.12 m" }
+root_chord = { value = 12.8, source = "Estimate", estimated = true }
+tip_chord = { value = 1.2, source = "Estimate", estimated = true }
+kink.eta = { value = 0.35, source = "Estimate", estimated = true }
+kink.chord = { value = 6.9, source = "Estimate", estimated = true }
+sweep_deg = { value = 32.2, source = "Secondary spec sites; not checked against Boeing D6-58333" }
+dihedral_deg = { value = 6.0, source = "Estimate", estimated = true }
+root_tc = { value = 0.14, source = "Estimate", estimated = true }
+tip_tc = { value = 0.095, source = "Estimate", estimated = true }
+camber = { value = 0.02, source = "Estimate", estimated = true }
+root_incidence_deg = { value = 1.0, source = "Estimate", estimated = true }
+tip_incidence_deg = { value = -2.0, source = "Estimate", estimated = true }
+
+[htail]
+root_x = { value = 46.0, source = "Estimate", estimated = true }
+root_z = { value = 1.2, source = "Estimate", estimated = true }
+semi_span = { value = 9.9, source = "Estimate", estimated = true }
+root_chord = { value = 5.9, source = "Estimate", estimated = true }
+tip_chord = { value = 1.9, source = "Estimate", estimated = true }
+sweep_deg = { value = 36.0, source = "Estimate", estimated = true }
+dihedral_deg = { value = 7.0, source = "Estimate", estimated = true }
+root_tc = { value = 0.1, source = "Estimate", estimated = true }
+tip_tc = { value = 0.1, source = "Estimate", estimated = true }
+camber = { value = 0.0, source = "Estimate", estimated = true }
+root_incidence_deg = { value = 0.0, source = "Estimate", estimated = true }
+tip_incidence_deg = { value = 0.0, source = "Estimate", estimated = true }
+
+[vtail]
+root_x = { value = 40.5, source = "Estimate", estimated = true }
+root_z = { value = 0.0, source = "Estimate", estimated = true }
+semi_span = { value = 11.5, source = "Estimate", estimated = true }
+root_chord = { value = 9.5, source = "Estimate", estimated = true }
+tip_chord = { value = 2.6, source = "Estimate", estimated = true }
+sweep_deg = { value = 40.0, source = "Estimate", estimated = true }
+dihedral_deg = { value = 90.0, source = "Estimate", estimated = true }
+root_tc = { value = 0.1, source = "Estimate", estimated = true }
+tip_tc = { value = 0.1, source = "Estimate", estimated = true }
+camber = { value = 0.0, source = "Estimate", estimated = true }
+root_incidence_deg = { value = 0.0, source = "Estimate", estimated = true }
+tip_incidence_deg = { value = 0.0, source = "Estimate", estimated = true }
+
+[nacelle]
+x = { value = 20.6, source = "Estimate", estimated = true }
+y = { value = 9.9, source = "Estimate", estimated = true }
+z = { value = -2.9, source = "Estimate", estimated = true }
+length = { value = 5.9, source = "Estimate", estimated = true }
+diameter = { value = 3.5, source = "Estimate", estimated = true }
+
+# Main skin material of each part; see materials.toml.
+[materials]
+fuselage = { id = "cfrp_t800_qi", source = "787 primary structure is mostly CFRP; exact laminate not published", estimated = true }
+wing = { id = "cfrp_t800_qi", source = "787 primary structure is mostly CFRP; exact laminate not published", estimated = true }
+htail = { id = "cfrp_t800_qi", source = "787 primary structure is mostly CFRP; exact laminate not published", estimated = true }
+vtail = { id = "cfrp_t800_qi", source = "787 primary structure is mostly CFRP; exact laminate not published", estimated = true }
+nacelle = { id = "cfrp_t800_qi", source = "787 primary structure is mostly CFRP; exact laminate not published", estimated = true }
+
+# Mass in kg, total sea-level static thrust in kN.
+[flight]
+mass = { value = 180000.0, source = "Representative mid-flight mass, below the maximum take-off mass", estimated = true }
+max_thrust = { value = 570.0, source = "GEnx-1B64, two engines; rounded rating, not checked against a data sheet", estimated = true }
+
+# Thicknesses in metres. Skins include the stringer area. Representative values, not design data.
+[structure]
+fuselage_skin = { value = 0.005, source = "Estimate", estimated = true }
+wing_skin_root = { value = 0.026, source = "Estimate", estimated = true }
+wing_skin_tip = { value = 0.005, source = "Estimate", estimated = true }
+wing_web = { value = 0.012, source = "Estimate", estimated = true }
+tail_skin = { value = 0.005, source = "Estimate", estimated = true }
+cowl_skin = { value = 0.006, source = "Estimate", estimated = true }
+frame_area = { value = 0.0012, source = "Estimate", estimated = true }
+frame_inertia = { value = 6e-06, source = "Estimate", estimated = true }
+cabin_altitude = { value = 1829.0, source = "From memory; not checked against a published source", estimated = true }
+
+# Seat blocks across the cabin, and window and door openings.
+[cabin]
+first_row_x = { value = 9.0, source = "Estimate", estimated = true }
+last_row_x = { value = 42.0, source = "Estimate", estimated = true }
+row_pitch = { value = 0.813, source = "From memory; not checked against a published source", estimated = true }
+floor_z = { value = -0.6, source = "Estimate", estimated = true }
+window_pitch = { value = 0.61, source = "From memory; not checked against a published source", estimated = true }
+window_width = { value = 0.27, source = "From memory; not checked against a published source", estimated = true }
+window_height = { value = 0.47, source = "From memory; not checked against a published source", estimated = true }
+window_z = { value = 0.5, source = "Estimate", estimated = true }
+door_width = { value = 1.07, source = "From memory; not checked against a published source", estimated = true }
+door_height = { value = 1.88, source = "From memory; not checked against a published source", estimated = true }
+supply_temperature = { value = 286.0, source = "Estimate", estimated = true }
+seats = [3, 3, 3]
+
+# Take-off ratings: temperatures in K, speeds in rev/min, mass in kg.
+[engine]
+name = "GEnx-1B"
+fan_diameter = { value = 2.82, source = "From memory; not checked against a published source", estimated = true }
+bypass_ratio = { value = 9.1, source = "From memory; not checked against a published source", estimated = true }
+fan_pressure_ratio = { value = 1.5, source = "Estimate", estimated = true }
+overall_pressure_ratio = { value = 43.8, source = "From memory; not checked against a published source", estimated = true }
+turbine_inlet_temperature = { value = 1700.0, source = "Estimate", estimated = true }
+fan_rpm = { value = 2560.0, source = "From memory; not checked against a published source", estimated = true }
+core_rpm = { value = 11377.0, source = "From memory; not checked against a published source", estimated = true }
+mass = { value = 6100.0, source = "From memory; not checked against a published source", estimated = true }
+
+# House-style colours without any airline logo; not a specific registered aircraft.
+[paint]
+fuselage = "#f7f8fa"
+belly = "#d5dae0"
+tail = "#0b5ea8"
+wing = "#c3c8ce"
+nacelle = "#f2f4f6"
+stripe = "#3f9bd8"

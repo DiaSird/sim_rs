@@ -1,0 +1,223 @@
+//! Drives the window through its main views and saves pictures of them for the documentation.
+//!
+//! Started with `sim_gui --tour DIR`. Parts are opened with simulated clicks, so the tour also
+//! checks that the views can be reached.
+
+use super::state::{Focus, ViewMode};
+use super::{App, Page};
+use crate::i18n::{Language, Translator};
+use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Vec2};
+use sim_core::sim::{Method, Quantity};
+use sim_core::theory::Case;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// Frames for the layout to settle before a picture is taken.
+const SETTLE: u32 = 30;
+/// Frames in which a simulated click is moved to its place, pressed and released.
+const CLICK: [u32; 3] = [6, 8, 10];
+/// Seconds before a view counts as failed.
+const PATIENCE: u64 = 400;
+const FLOW_STEPS: u64 = 1500;
+
+const STEPS: [&str; 10] = [
+    "overview",
+    "pressure",
+    "speed",
+    "temperature",
+    "stress",
+    "cabin",
+    "engine",
+    "flight",
+    "theory",
+    "japanese",
+];
+
+pub struct Tour {
+    dir: PathBuf,
+    step: usize,
+    frame: u32,
+    since: Instant,
+    click: Option<Pos2>,
+}
+
+fn save(path: &Path, image: &egui::ColorImage) -> Result<(), image::ImageError> {
+    let [w, h] = image.resolution().map(|v| v as u32);
+    let rgb: Vec<u8> = image
+        .pixels()
+        .iter()
+        .flat_map(|p| [p.r(), p.g(), p.b()])
+        .collect();
+    image::save_buffer(path, &rgb, w, h, image::ColorType::Rgb8)
+}
+
+impl Tour {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            step: 0,
+            frame: 0,
+            since: Instant::now(),
+            click: None,
+        }
+    }
+
+    /// Replaces the user's input, so that a moving mouse does not disturb the pictures.
+    pub fn input(&self, raw: &mut egui::RawInput) {
+        raw.events.clear();
+        let Some(pos) = self.click else { return };
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        raw.events.extend(match self.frame {
+            f if f == CLICK[0] => Some(Event::PointerMoved(pos)),
+            f if f == CLICK[1] => Some(button(true)),
+            f if f == CLICK[2] => Some(button(false)),
+            _ => None,
+        });
+    }
+
+    fn enter(&mut self, app: &mut App) {
+        self.click = None;
+        let state = &mut app.state;
+        match STEPS[self.step] {
+            "pressure" => {
+                state.method = Method::Fvm;
+                state.running = true;
+                state.mode = ViewMode::Pressure;
+            }
+            "speed" => {
+                state.mode = ViewMode::Speed;
+                state.slice.axis = 2;
+                state.slice.position = -1.0;
+            }
+            "temperature" => {
+                state.mode = ViewMode::Temperature;
+                state.slice.axis = 1;
+                state.slice.position = 0.0;
+            }
+            "stress" => {
+                state.running = false;
+                state.mode = ViewMode::Stress;
+            }
+            "cabin" => {
+                state.mode = ViewMode::Temperature;
+                self.click = app.craft.as_ref().and_then(|c| app.view.place_of(c, true));
+            }
+            "engine" => {
+                state.focus = Focus::Aircraft;
+            }
+            "flight" => {
+                state.focus = Focus::Aircraft;
+                app.page = Page::Flight;
+            }
+            "theory" => {
+                app.page = Page::Theory;
+                app.theory.run_all();
+            }
+            "japanese" => {
+                app.page = Page::Flow;
+                state.mode = ViewMode::Pressure;
+                app.translator = Translator::new(Language::Japanese);
+            }
+            _ => {}
+        }
+    }
+
+    fn ready(&self, app: &App) -> bool {
+        let snapshot = super::current(app.sim.latest(), app.config_id);
+        let slice = |quantity| {
+            let shown = snapshot.as_ref().and_then(|s| s.slice.as_ref());
+            shown.is_some_and(|s| s.quantity == quantity)
+        };
+        match STEPS[self.step] {
+            "pressure" => {
+                slice(Quantity::Pressure) && snapshot.as_ref().is_some_and(|s| s.step >= FLOW_STEPS)
+            }
+            "speed" => slice(Quantity::Speed),
+            "temperature" => slice(Quantity::Temperature),
+            "stress" => {
+                let loaded = app.asked.as_ref().is_some_and(|a| a.step >= FLOW_STEPS);
+                loaded && !app.waiting && app.stress().is_some_and(|s| s.outcome.is_ok())
+            }
+            "cabin" => {
+                let time = app.view.cabin_field().map_or(0.0, |f| f.time);
+                matches!(app.state.focus, Focus::Cabin(_)) && time >= 300.0
+            }
+            "engine" => matches!(app.state.focus, Focus::Engine(_)),
+            "flight" => app.flight.time() >= 480.0,
+            "theory" => app.theory.finished() == Case::ALL.len(),
+            _ => snapshot.is_some(),
+        }
+    }
+
+    /// Called at the end of every frame. Returns `false` when the tour is over.
+    pub fn advance(&mut self, app: &mut App, ctx: &egui::Context, busy: Option<f32>) -> bool {
+        ctx.request_repaint();
+        let name = STEPS[self.step];
+        if self.frame == 0 {
+            self.since = Instant::now();
+            self.enter(app);
+        }
+        if name == "engine" && self.frame == CLICK[0] - 2 {
+            self.click = app.craft.as_ref().and_then(|c| app.view.place_of(c, false));
+        }
+        if name == "flight" && self.frame == 2 {
+            app.flight.start_demo();
+        }
+        self.frame += 1;
+        let late = self.since.elapsed().as_secs() > PATIENCE;
+        if self.frame < SETTLE || !(late || self.ready(app)) {
+            // Count on only while something happens in fixed frames.
+            self.frame = self.frame.min(SETTLE - 1);
+            return true;
+        }
+        if late {
+            eprintln!("{name}: not ready after {PATIENCE} s");
+        }
+        let path = self.dir.join(format!("{name}.png"));
+        let fps = 1.0 / ctx.input(|i| i.stable_dt);
+        let work = 1000.0 * busy.unwrap_or(0.0);
+        let time = self.since.elapsed().as_secs_f32();
+        println!("{name}: {time:.1} s, {fps:.0} fps, {work:.1} ms of work per frame");
+        ctx.request_screenshot(move |image| {
+            if let Err(e) = save(&path, &image) {
+                eprintln!("{}: {e}", path.display());
+            }
+        });
+        self.step += 1;
+        self.frame = 0;
+        self.step < STEPS.len()
+    }
+}
+
+impl super::View {
+    /// Screen position of a visible spot on the fuselage or on an engine.
+    fn place_of(&self, craft: &super::Craft, fuselage: bool) -> Option<Pos2> {
+        let (n, f) = (&craft.spec.nacelle, &craft.spec.fuselage);
+        let at = |x: f64, y: f64, z: f64| glam::Vec3::new(x as f32, y as f32, z as f32);
+        let middle = n.length.value.mul_add(0.5, n.x.value);
+        let spots = if fuselage {
+            vec![at(0.36 * f.length.value, 0.0, 0.0)]
+        } else {
+            vec![
+                at(middle, n.y.value, n.z.value),
+                at(middle, -n.y.value, n.z.value),
+            ]
+        };
+        let wanted = |part: usize| (part == 0) == fuselage;
+        spots.into_iter().find_map(|spot| {
+            let hit = self.hit_towards(craft, spot)?;
+            wanted(hit).then(|| self.on_screen(spot))
+        })
+    }
+
+    fn on_screen(&self, point: glam::Vec3) -> Pos2 {
+        let p = self.view_proj.project_point3(point);
+        let unit = Vec2::new(f32::midpoint(p.x, 1.0), f32::midpoint(-p.y, 1.0));
+        self.full.min + unit * self.full.size()
+    }
+}

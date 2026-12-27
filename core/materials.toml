@@ -1,0 +1,37 @@
+# Room-temperature properties. Values marked estimated are representative, not design allowables.
+# Units: density kg/m3, modulus GPa, strength MPa, conductivity W/(m K), specific heat J/(kg K),
+# thermal expansion 1e-6/K.
+
+[[material]]
+id = "al_2024_t3"
+name = "Aluminium 2024-T3"
+density = { value = 2780.0, source = "FabDigit and MechCodex data sheets" }
+youngs_modulus = { value = 73.1, source = "FabDigit and MechCodex data sheets" }
+poisson_ratio = { value = 0.33, source = "FabDigit and MechCodex data sheets" }
+strength = { value = 345.0, source = "Typical yield; FabDigit and MechCodex data sheets" }
+thermal_conductivity = { value = 121.0, source = "FabDigit; MechCodex lists 126.3" }
+specific_heat = { value = 875.0, source = "FabDigit; MechCodex lists 960" }
+thermal_expansion = { value = 22.9, source = "FabDigit; MechCodex lists 23.2" }
+
+[[material]]
+id = "al_7075_t6"
+name = "Aluminium 7075-T6"
+density = { value = 2810.0, source = "MechCodex and True Precision data sheets" }
+youngs_modulus = { value = 71.7, source = "MechCodex and True Precision data sheets" }
+poisson_ratio = { value = 0.33, source = "MechCodex and True Precision data sheets" }
+strength = { value = 503.0, source = "Typical yield; MechCodex and True Precision data sheets" }
+thermal_conductivity = { value = 130.0, source = "MechCodex and True Precision data sheets" }
+specific_heat = { value = 960.0, source = "True Precision; Wikipedia lists 714.8" }
+thermal_expansion = { value = 23.6, source = "MechCodex and True Precision data sheets" }
+
+# In-plane average of a quasi-isotropic laminate. The through-thickness conductivity is about 0.7.
+[[material]]
+id = "cfrp_t800_qi"
+name = "CFRP T800/epoxy, quasi-isotropic"
+density = { value = 1550.0, source = "T800/F3900 ply data, doi:10.3390/aerospace10040367" }
+youngs_modulus = { value = 55.0, source = "Derived from ply data; about 60 in tension and 48 in compression", estimated = true }
+poisson_ratio = { value = 0.32, source = "Estimate for a quasi-isotropic laminate", estimated = true }
+strength = { value = 550.0, source = "Estimate for a quasi-isotropic laminate", estimated = true }
+thermal_conductivity = { value = 4.9, source = "Mean of the in-plane ply values, doi:10.3390/aerospace10040367", estimated = true }
+specific_heat = { value = 1040.0, source = "T800/F3900 ply data, doi:10.3390/aerospace10040367" }
+thermal_expansion = { value = 3.0, source = "Estimate for a quasi-isotropic laminate", estimated = true }

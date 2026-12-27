@@ -1,0 +1,3 @@
+# The solver relies on 256-bit SIMD. CPUs without AVX2 and FMA cannot run the binaries.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-feature=+avx2,+fma"]
