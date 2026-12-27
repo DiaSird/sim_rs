@@ -4,11 +4,14 @@ use super::Craft;
 use super::state::{Focus, UiState, ViewMode};
 use crate::colormap::rgba;
 use crate::render::mesh::{Mesh, Rgba};
-use crate::render::{cabin, engine, field};
-use glam::Vec3;
-use sim_core::aircraft::Paint;
+use crate::render::{Look, cabin, engine, field};
+use bytemuck::Zeroable as _;
+use glam::{Vec3, Vec4};
+use sim_core::aircraft::{AircraftSpec, Paint};
 use sim_core::detail::{CabinField, Engine, Section};
+use sim_core::geometry::Part;
 use sim_core::sim::Snapshot;
+use sim_core::structure::door_centers;
 use std::sync::Arc;
 
 pub const FUSELAGE: usize = 0;
@@ -20,6 +23,47 @@ pub fn color(text: &str) -> [f32; 3] {
 pub fn bytes(c: [f32; 3]) -> Rgba {
     let [r, g, b] = c.map(|v| (v * 255.0).round() as u8);
     [r, g, b, 255]
+}
+
+pub fn part_color(paint: &Paint, part: Part) -> Rgba {
+    bytes(color(match part {
+        Part::Fuselage => &paint.fuselage,
+        Part::Wing | Part::HTail => &paint.wing,
+        Part::VTail => &paint.tail,
+        Part::Nacelle => &paint.nacelle,
+    }))
+}
+
+/// Shader input that places the painted windows, doors and stripes of the fuselage.
+pub fn paint_look(spec: &AircraftSpec) -> Look {
+    let (f, c) = (&spec.fuselage, &spec.cabin);
+    let v = |x: f64, y: f64, z: f64, w: f64| Vec4::new(x as f32, y as f32, z as f32, w as f32);
+    let solid = |text: &str| Vec3::from(color(text)).extend(1.0);
+    let doors = door_centers(spec);
+    Look {
+        belly: solid(&spec.paint.belly),
+        stripe: solid(&spec.paint.stripe),
+        body: v(
+            f.length.value,
+            f.nose_length.value,
+            f.height.value / 2.0,
+            f.width.value / 2.0,
+        ),
+        windows: v(
+            c.first_row_x.value,
+            c.last_row_x.value,
+            c.window_pitch.value,
+            c.window_z.value,
+        ),
+        openings: v(
+            c.window_width.value,
+            c.window_height.value,
+            c.floor_z.value,
+            c.door_height.value,
+        ),
+        doors: v(doors[0], doors[1], c.door_width.value, 0.0),
+        ..Look::zeroed()
+    }
 }
 
 /// Color range of the stress in MPa. A few hot elements may exceed it.
@@ -73,7 +117,7 @@ pub fn engine_range(mode: ViewMode, engine: &Engine) -> (f32, f32) {
     value_range(engine.sections.iter().flat_map(ends), 1.0)
 }
 
-pub fn engine_of(craft: &Craft, state: &UiState) -> Engine {
+pub(super) fn engine_of(craft: &Craft, state: &UiState) -> Engine {
     let mach = f64::from(state.flow.mach);
     Engine::new(
         &craft.spec,
@@ -94,7 +138,7 @@ pub fn cabin_values(mode: ViewMode, f: &CabinField) -> Option<(Vec<f32>, Vec<f32
 }
 
 /// Nearest part along a ray, and where it is hit.
-pub fn pick(craft: &Craft, eye: Vec3, ray: Vec3) -> Option<(usize, Vec3)> {
+pub(super) fn pick(craft: &Craft, eye: Vec3, ray: Vec3) -> Option<(usize, Vec3)> {
     let hits = craft.surface.parts.iter().enumerate();
     let (part, distance) = hits
         .filter_map(|(i, m)| Some((i, m.hit(eye, ray)?)))
@@ -115,7 +159,7 @@ pub fn darken_ends(mesh: &mut Mesh, from: usize, n: &sim_core::aircraft::Nacelle
     }
 }
 
-pub fn interior(craft: &Craft, state: &UiState, field: Option<&CabinField>) -> Mesh {
+pub(super) fn interior(craft: &Craft, state: &UiState, field: Option<&CabinField>) -> Mesh {
     match state.focus {
         Focus::Aircraft => Mesh::default(),
         Focus::Cabin(x) => {
@@ -142,7 +186,7 @@ pub fn interior(craft: &Craft, state: &UiState, field: Option<&CabinField>) -> M
     }
 }
 
-pub fn overlay(
+pub(super) fn overlay(
     craft: &Craft,
     state: &UiState,
     snapshot: Option<&Arc<Snapshot>>,
@@ -190,7 +234,6 @@ pub fn overlay(
 mod tests {
     use super::*;
     use sim_core::aircraft::Catalog;
-    use sim_core::geometry::Part;
     use sim_core::geometry::build_surface;
 
     #[test]

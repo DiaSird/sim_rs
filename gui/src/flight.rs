@@ -1,58 +1,24 @@
 //! Flight control page: fly the aircraft and inspect its transfer functions.
 
+pub mod analysis;
+
+use crate::flight_view::{FlightView, Gain};
 use crate::i18n::Translator;
 use crate::plot::{Line, chart, horizon};
+use analysis::{Theory, channel_key, mode_key};
 use eframe::egui::{self, RichText, Slider};
+use eframe::egui_wgpu::RenderState;
 use sim_core::aircraft::AircraftSpec;
-use sim_core::flight::{
-    Channel, ControlMode, Controls, FlightSim, Gains, Leg, Margins, Mode, ModeKind, Sample, Targets,
-};
+use sim_core::flight::{Channel, ControlMode, Controls, FlightSim, Leg, Sample, Targets};
 use std::collections::VecDeque;
 
 /// Seconds between recorded samples, and how many are kept.
 const RECORD: f64 = 0.1;
 const HISTORY: usize = 6000;
 
-/// Results derived from the linear model at the starting condition.
-struct Theory {
-    modes: Vec<Mode>,
-    pitch: Margins,
-    roll: Margins,
-    channel: Channel,
-    step: Vec<[f64; 2]>,
-    gain: Vec<[f64; 2]>,
-}
-
-impl Theory {
-    fn new(sim: &FlightSim, channel: Channel) -> Self {
-        let model = sim.linear_model();
-        let gains = Gains::design(&model);
-        let g = model.transfer(channel);
-        let step = g.step_response(0.05, 401);
-        Self {
-            modes: model.modes(),
-            pitch: gains.pitch_loop(&model).margins(),
-            roll: gains.roll_loop(&model).margins(),
-            channel,
-            step: step
-                .into_iter()
-                .enumerate()
-                .map(|(i, y)| [i as f64 * 0.05, y])
-                .collect(),
-            gain: (0..=200)
-                .map(|i| {
-                    let decade = f64::from(i).mul_add(0.02, -2.0);
-                    [
-                        decade,
-                        20.0 * g.at_frequency(10.0_f64.powf(decade)).abs().log10(),
-                    ]
-                })
-                .collect(),
-        }
-    }
-}
-
 pub struct FlightPage {
+    /// Missing in tests, which run without a window.
+    pub view: Option<FlightView>,
     /// Aircraft the current flight belongs to.
     aircraft: String,
     sim: Option<FlightSim>,
@@ -78,6 +44,7 @@ pub struct FlightPage {
 impl Default for FlightPage {
     fn default() -> Self {
         Self {
+            view: None,
             aircraft: String::new(),
             sim: None,
             theory: None,
@@ -99,6 +66,13 @@ impl Default for FlightPage {
 }
 
 impl FlightPage {
+    pub fn new(gpu: RenderState) -> Self {
+        Self {
+            view: Some(FlightView::new(gpu)),
+            ..Self::default()
+        }
+    }
+
     fn restart(&mut self, spec: &AircraftSpec) {
         self.aircraft.clone_from(&spec.id);
         self.sim = FlightSim::new(spec, self.start_altitude, self.start_mach);
@@ -205,7 +179,18 @@ impl FlightPage {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.theory(ui, tr));
             });
-        egui::CentralPanel::default().show(ui, |ui| self.recorder(ui, tr));
+        egui::CentralPanel::default().show(ui, |ui| {
+            if let (Some(view), Some(sample)) = (&mut self.view, self.history.back()) {
+                let height = 0.54 * ui.available_height();
+                let gain = self.theory.as_ref().map(|t| Gain {
+                    transfer: &t.transfer,
+                    modes: &t.modes,
+                    title: tr.t(channel_key(t.channel)),
+                });
+                view.show(ui, tr, spec, &self.history, sample, gain, height);
+            }
+            self.recorder(ui, tr);
+        });
     }
 
     fn controls(&mut self, ui: &mut egui::Ui, tr: &Translator, spec: &AircraftSpec) {
@@ -316,38 +301,46 @@ impl FlightPage {
             name,
             points: self.history.iter().map(|s| [s.time, value(s)]).collect(),
         };
-        let height = (ui.available_height() / 5.0 - ui.spacing().item_spacing.y).max(70.0);
-        chart(
-            ui,
-            tr.t("plot.altitude"),
-            &[line("", &|s| s.state.altitude())],
-            20.0,
-            height,
-        );
         // Shown from -180 to 180 so that flying north does not jump between 0 and 360.
         let heading =
             |s: &Sample| (s.state.heading().to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
-        chart(ui, tr.t("plot.heading"), &[line("", &heading)], 4.0, height);
-        chart(
-            ui,
-            tr.t("plot.mach"),
-            &[line("", &|s| s.state.mach())],
-            0.02,
-            height,
-        );
-        let attitude = [
-            line(tr.t("plot.pitch"), &|s| s.state.pitch().to_degrees()),
-            line(tr.t("plot.roll"), &|s| s.state.roll().to_degrees()),
+        let charts = [
+            (
+                "plot.altitude",
+                20.0,
+                vec![line("", &|s| s.state.altitude())],
+            ),
+            ("plot.heading", 4.0, vec![line("", &heading)]),
+            ("plot.mach", 0.02, vec![line("", &|s| s.state.mach())]),
+            (
+                "plot.attitude",
+                4.0,
+                vec![
+                    line(tr.t("plot.pitch"), &|s| s.state.pitch().to_degrees()),
+                    line(tr.t("plot.roll"), &|s| s.state.roll().to_degrees()),
+                ],
+            ),
+            (
+                "plot.surfaces",
+                2.0,
+                vec![
+                    line(tr.t("flight.elevator"), &|s| {
+                        s.controls.elevator.to_degrees()
+                    }),
+                    line(tr.t("flight.aileron"), &|s| s.controls.aileron.to_degrees()),
+                    line(tr.t("flight.rudder"), &|s| s.controls.rudder.to_degrees()),
+                ],
+            ),
         ];
-        chart(ui, tr.t("plot.attitude"), &attitude, 4.0, height);
-        let surfaces = [
-            line(tr.t("flight.elevator"), &|s| {
-                s.controls.elevator.to_degrees()
-            }),
-            line(tr.t("flight.aileron"), &|s| s.controls.aileron.to_degrees()),
-            line(tr.t("flight.rudder"), &|s| s.controls.rudder.to_degrees()),
-        ];
-        chart(ui, tr.t("plot.surfaces"), &surfaces, 2.0, height);
+        // Three charts on the left, and the two with several lines on the right.
+        let (free, gap) = (ui.available_height(), ui.spacing().item_spacing.y);
+        ui.columns(2, |columns| {
+            for (i, (title, least, lines)) in charts.iter().enumerate() {
+                let (column, rows) = if i < 3 { (0, 3.0) } else { (1, 2.0) };
+                let height = (free / rows - gap).max(60.0);
+                chart(&mut columns[column], tr.t(title), lines, *least, height);
+            }
+        });
     }
 
     fn theory(&mut self, ui: &mut egui::Ui, tr: &Translator) {
@@ -413,27 +406,6 @@ impl FlightPage {
         if theory.channel != channel {
             self.theory = self.sim.as_ref().map(|s| Theory::new(s, channel));
         }
-    }
-}
-
-const fn mode_key(kind: ModeKind) -> &'static str {
-    match kind {
-        ModeKind::ShortPeriod => "mode.short_period",
-        ModeKind::Phugoid => "mode.phugoid",
-        ModeKind::DutchRoll => "mode.dutch_roll",
-        ModeKind::RollSubsidence => "mode.roll",
-        ModeKind::Spiral => "mode.spiral",
-        ModeKind::Other => "mode.other",
-    }
-}
-
-const fn channel_key(channel: Channel) -> &'static str {
-    match channel {
-        Channel::ElevatorToPitch => "channel.elevator_pitch",
-        Channel::ElevatorToPitchRate => "channel.elevator_rate",
-        Channel::AileronToRoll => "channel.aileron_roll",
-        Channel::RudderToYawRate => "channel.rudder_yaw",
-        Channel::RudderToSideslip => "channel.rudder_slip",
     }
 }
 

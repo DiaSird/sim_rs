@@ -41,14 +41,32 @@ The autopilot flies a climb, a turn and an acceleration:
 
 ![Flight control](docs/img/flight.png)
 
+The control surfaces move with the autopilot, and the transfer function rises to a peak at each natural
+motion:
+
+![Aircraft and controls](docs/img/attitude.png)
+![Transfer function](docs/img/transfer.png)
+
 The solvers compared with theory:
 
 ![Theory check](docs/img/theory.png)
+![Theory check of the structure](docs/img/theory_structure.png)
+
+The same cases colored by the difference:
+
+![Difference from theory](docs/img/theory_difference.png)
 
 ## Getting started
 
 You need a current stable Rust toolchain, a processor with AVX2 and FMA, and a graphics card that
 supports Vulkan, DirectX 12 or Metal.
+
+```sh
+cargo build --release
+```
+
+This builds the viewer as `target/release/sim_gui` (`sim_gui.exe` on Windows). To build and start it in
+one step:
 
 ```sh
 cargo run --release -p sim_gui
@@ -77,6 +95,9 @@ To take the pictures above again:
 ```sh
 cargo run --release -p sim_gui -- --tour docs/img
 ```
+
+If the linker is not found on Windows, install the Visual Studio *Desktop development with C++* tools.
+Settings for a single computer can go into `.cargo/local.toml`, which git ignores.
 
 ## Performance
 

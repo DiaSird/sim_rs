@@ -17,7 +17,7 @@ mod linear;
 mod simulation;
 mod transfer;
 
-pub use aero::{AeroModel, Derivatives};
+pub use aero::{AILERON_SPAN, AeroModel, Derivatives};
 pub use atmosphere::{Air, atmosphere};
 pub use autopilot::{Autopilot, Gains, Targets};
 pub use dynamics::{Airframe, Controls, GRAVITY, State, Trim};

@@ -1,5 +1,6 @@
 use super::mesh::{Part, TriMesh, airfoil, ellipse};
 use crate::aircraft::{AircraftSpec, Fuselage, LiftingSurface, Nacelle};
+use crate::flight::AILERON_SPAN;
 use glam::{DVec3, Vec3, vec3};
 
 /// Separate closed parts that may overlap; the flow sees their union.
@@ -71,6 +72,23 @@ fn build_fuselage(f: &Fuselage) -> TriMesh {
 
 /// Builds one side of a lifting surface. Dihedral of 90 degrees gives a vertical tail.
 pub fn build_wing(s: &LiftingSurface, part: Part) -> TriMesh {
+    build_hinged(s, part, None).0
+}
+
+/// A control surface that covers part of the span behind its hinge line.
+#[derive(Clone, Copy)]
+struct Hinge {
+    /// Span fractions of its ends.
+    span: (f64, f64),
+    /// Deflection in radians. Positive turns the trailing edge towards the lower side.
+    angle: f64,
+}
+
+/// Chord fraction of every hinge line.
+const HINGE: f64 = 0.72;
+
+/// A lifting surface and, for each vertex, whether it belongs to the control surface.
+fn build_hinged(s: &LiftingSurface, part: Part, hinge: Option<Hinge>) -> (TriMesh, Vec<bool>) {
     const CHORDWISE: usize = 32;
     const SPANWISE: usize = 40;
     let mut etas: Vec<f64> = (0..=SPANWISE).map(|i| i as f64 / SPANWISE as f64).collect();
@@ -79,16 +97,69 @@ pub fn build_wing(s: &LiftingSurface, part: Part) -> TriMesh {
         etas.sort_by(f64::total_cmp);
         etas.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
     }
+    let mut moved = Vec::new();
     let rings: Vec<_> = etas
         .into_iter()
         .map(|eta| {
             airfoil(s.thickness_ratio(eta), s.camber.value, CHORDWISE)
                 .into_iter()
-                .map(|(x, z)| wing_point(s, eta, x, z).as_vec3())
+                .map(|(x, z)| {
+                    let turned = hinge
+                        .filter(|h| x > HINGE && (h.span.0..=h.span.1).contains(&eta))
+                        .map(|h| {
+                            let (sin, cos) = h.angle.sin_cos();
+                            let dx = x - HINGE;
+                            (
+                                z.mul_add(sin, dx.mul_add(cos, HINGE)),
+                                z.mul_add(cos, -dx * sin),
+                            )
+                        });
+                    moved.push(turned.is_some());
+                    let (x, z) = turned.unwrap_or((x, z));
+                    wing_point(s, eta, x, z).as_vec3()
+                })
                 .collect()
         })
         .collect();
-    TriMesh::loft(part, &rings)
+    let mesh = TriMesh::loft(part, &rings);
+    // The vertices added for the end caps stay in place.
+    moved.resize(mesh.vertices.len(), false);
+    (mesh, moved)
+}
+
+/// Marks the vertices of a part that belong to a control surface.
+pub type Moved = Vec<bool>;
+
+/// Wings and tails with deflected control surfaces, for display. The flow uses the plain shape.
+///
+/// The parts keep the order of [`build_surface`], without the fuselage and the nacelles. Angles
+/// are in radians: elevator, aileron and rudder, with the signs of the flight model.
+pub fn build_controlled(
+    spec: &AircraftSpec,
+    [elevator, aileron, rudder]: [f64; 3],
+) -> Vec<(TriMesh, Moved)> {
+    let whole = |angle| {
+        Some(Hinge {
+            span: (0.05, 0.95),
+            angle,
+        })
+    };
+    let outer = |angle| {
+        Some(Hinge {
+            span: AILERON_SPAN,
+            angle,
+        })
+    };
+    let left = |(mesh, moved): (TriMesh, Moved)| (mesh.mirrored(), moved);
+    vec![
+        // A positive aileron lowers the right wing, so its trailing edge goes up.
+        build_hinged(&spec.wing, Part::Wing, outer(-aileron)),
+        left(build_hinged(&spec.wing, Part::Wing, outer(aileron))),
+        build_hinged(&spec.htail, Part::HTail, whole(elevator)),
+        left(build_hinged(&spec.htail, Part::HTail, whole(elevator))),
+        // A positive rudder turns the nose to the left, so its trailing edge goes left.
+        build_hinged(&spec.vtail, Part::VTail, whole(-rudder)),
+    ]
 }
 
 /// Place on a lifting surface: `eta` from root to tip, then chord fractions along and across.

@@ -40,6 +40,14 @@ with the Runge-Kutta method.
 
 **Frequency response.** $G(i\omega)$ gives gain $20\log_{10}|G|$ and phase $\arg G$.
 
+### The gain over the complex plane
+
+The *Transfer function* picture of the viewer draws $20\log_{10}|G(s)|$ over $s = \sigma + i\omega$.
+The surface rises without limit at the poles, so the natural modes appear as peaks, and it falls
+into pits at the zeros. Its height is cut off at −60 and 40 dB. The line along the imaginary axis,
+$|G(i\omega)|$, is the frequency response of the Bode plot. A peak close to that axis is a poorly
+damped motion.
+
 ## 5.2 Structure of the autopilot
 
 Fast inner loops hold the attitude; slower outer loops tell them which attitude to hold.

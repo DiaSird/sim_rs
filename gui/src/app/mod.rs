@@ -1,7 +1,7 @@
 //! Window layout and the link between the controls and the simulations.
 
 mod inspect;
-mod layers;
+pub mod layers;
 mod panels;
 mod state;
 mod tour;
@@ -76,8 +76,11 @@ pub struct App {
 }
 
 impl App {
-    /// `tour` is a folder for pictures of the main views.
-    pub fn new(cc: &eframe::CreationContext<'_>, tour: Option<PathBuf>) -> Result<Self, String> {
+    /// `tour` is a folder for pictures of the main views, and the names of those to take.
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        tour: Option<(PathBuf, Vec<String>)>,
+    ) -> Result<Self, String> {
         style::apply(&cc.egui_ctx);
         let gpu = cc
             .wgpu_render_state
@@ -90,8 +93,8 @@ impl App {
         let extra = Path::new(EXTRA_AIRCRAFT);
         let mut app = Self {
             page: Page::Flow,
-            flight: FlightPage::default(),
-            theory: TheoryPage::default(),
+            flight: FlightPage::new(gpu.clone()),
+            theory: TheoryPage::new(gpu.clone()),
             catalog: Catalog::load(extra.is_dir().then_some(extra)),
             craft: None,
             sim: SimHandle::spawn(repaint()),
@@ -103,7 +106,7 @@ impl App {
             translator: Translator::new(Language::default()),
             config_id: 0,
             view: View::new(gpu),
-            tour: tour.map(tour::Tour::new),
+            tour: tour.map(|(dir, only)| tour::Tour::new(dir, &only)),
             closing: None,
         };
         app.sim.send(Command::SetSlice(app.state.slice));

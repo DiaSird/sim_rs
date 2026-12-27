@@ -3,6 +3,9 @@
 Code: [`core/src/theory.rs`](../../core/src/theory.rs), tests in [`core/tests`](../../core/tests). The
 *Theory check* page of the viewer runs these cases and draws both curves.
 
+Each case is also drawn in 3D, with simulation and theory side by side or colored by their difference.
+The cavity has no theoretical field, because the reference only gives heat transfer.
+
 The error is the root mean square of the difference between simulation and theory, divided by the
 range of the theory (or by its size where the theory is constant).
 
@@ -42,6 +45,17 @@ For a hole of radius $a$ under remote stress $\sigma$, on the line across the pu
 $$
 \sigma_\theta = \frac{\sigma}{2}\left(2 + \frac{a^2}{r^2} + 3\frac{a^4}{r^4}\right), \qquad
 \sigma_r = \frac{3\sigma}{2}\left(\frac{a^2}{r^2} - \frac{a^4}{r^4}\right)
+$$
+
+The 3D picture uses the whole solution, at the angle $\theta$ from the pull:
+
+$$
+\sigma_r = \frac{\sigma}{2}\left[1 - \frac{a^2}{r^2} + \left(1 - 4\frac{a^2}{r^2} + 3\frac{a^4}{r^4}\right)\cos 2\theta\right]
+$$
+
+$$
+\sigma_\theta = \frac{\sigma}{2}\left[1 + \frac{a^2}{r^2} - \left(1 + 3\frac{a^4}{r^4}\right)\cos 2\theta\right], \quad
+\tau_{r\theta} = -\frac{\sigma}{2}\left(1 + 2\frac{a^2}{r^2} - 3\frac{a^4}{r^4}\right)\sin 2\theta
 $$
 
 At the edge the stress is three times the remote value. This is the effect behind the stress peaks at

@@ -2,7 +2,9 @@
 
 use crate::i18n::Translator;
 use crate::plot::{Line, chart};
+use crate::theory_view::TheoryView;
 use eframe::egui::{self, RichText};
+use eframe::egui_wgpu::RenderState;
 use sim_core::aircraft::AircraftSpec;
 use sim_core::flight::AeroModel;
 use sim_core::fluid::Freestream;
@@ -26,6 +28,10 @@ pub struct TheoryPage {
     /// Cases still to run, last first.
     queue: Vec<(Case, Method)>,
     fvm: bool,
+    /// Missing in tests, which run without a window.
+    pub view: Option<TheoryView>,
+    /// Case to scroll to in the next frame.
+    pub find: Option<Case>,
 }
 
 /// Translation keys of a case: title, explanation and axes.
@@ -65,6 +71,13 @@ fn aircraft_rows(
 }
 
 impl TheoryPage {
+    pub fn new(gpu: RenderState) -> Self {
+        Self {
+            view: Some(TheoryView::new(gpu)),
+            ..Self::default()
+        }
+    }
+
     const fn method(&self, case: Case) -> Method {
         if self.fvm && case.uses_flow_method() {
             Method::Fvm
@@ -79,6 +92,9 @@ impl TheoryPage {
         {
             self.done.retain(|d| (d.0, d.1) != (r.case, r.method));
             self.done.push((r.case, r.method, outcome));
+            if let Some(view) = &mut self.view {
+                view.forget(r.case);
+            }
             self.running = None;
         }
         if self.running.is_none()
@@ -155,6 +171,10 @@ impl TheoryPage {
             if ui.button(tr.t("theory_page.run_all")).clicked() {
                 self.run_all();
             }
+            if let Some(view) = &mut self.view {
+                ui.separator();
+                ui.checkbox(&mut view.difference, tr.t("field.show_difference"));
+            }
         });
         ui.separator();
     }
@@ -162,6 +182,11 @@ impl TheoryPage {
     fn case(&mut self, ui: &mut egui::Ui, tr: &Translator, case: Case) {
         let method = self.method(case);
         let [title, text, axes] = keys(case);
+        if self.find == Some(case) {
+            self.find = None;
+            let now = egui::style::ScrollAnimation::none();
+            ui.scroll_to_cursor_animation(Some(egui::Align::TOP), now);
+        }
         ui.push_id(title, |ui| {
             ui.horizontal(|ui| {
                 ui.strong(tr.t(title));
@@ -196,7 +221,10 @@ impl TheoryPage {
                             points: c.computed.clone(),
                         },
                     ];
-                    chart(ui, tr.t(axes), &lines, 1e-3, 190.0);
+                    if let Some(view) = &mut self.view {
+                        view.show(ui, tr, case, method, &c.field);
+                    }
+                    chart(ui, tr.t(axes), &lines, 1e-3, 150.0);
                 }
                 Some(Err(e)) => {
                     let message = match e {

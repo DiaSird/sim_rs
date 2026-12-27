@@ -6,11 +6,13 @@ mod app;
 mod camera;
 mod colormap;
 mod flight;
+mod flight_view;
 mod i18n;
 mod plot;
 mod render;
 mod style;
 mod theory;
+mod theory_view;
 
 use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
 use eframe::{egui, wgpu};
@@ -21,7 +23,13 @@ fn main() -> eframe::Result {
         .next()
         .filter(|a| a == "--tour")
         .and_then(|_| arguments.next())
-        .map(std::path::PathBuf::from);
+        .map(std::path::PathBuf::from)
+        .map(|dir| {
+            (
+                dir,
+                arguments.filter_map(|a| a.into_string().ok()).collect(),
+            )
+        });
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 820.0])

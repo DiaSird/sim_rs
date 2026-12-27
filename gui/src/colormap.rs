@@ -24,6 +24,17 @@ pub fn color(t: f32) -> [f32; 3] {
     std::array::from_fn(|c| f.mul_add(VIRIDIS[i + 1][c] - VIRIDIS[i][c], VIRIDIS[i][c]))
 }
 
+/// Color for a signed difference: blue at -1, light gray at 0 and red at 1.
+pub fn signed(t: f32) -> [f32; 3] {
+    const ENDS: [[f32; 3]; 2] = [[0.10, 0.38, 0.85], [0.86, 0.20, 0.15]];
+    if t.is_nan() {
+        return [0.5; 3];
+    }
+    let end = ENDS[usize::from(t > 0.0)];
+    let f = t.abs().min(1.0);
+    end.map(|c| f.mul_add(c - 0.88, 0.88))
+}
+
 /// Position of `value` in `range` as an opaque RGBA color.
 pub fn rgba(value: f32, range: (f32, f32)) -> [u8; 4] {
     let [r, g, b] =

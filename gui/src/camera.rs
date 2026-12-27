@@ -16,11 +16,16 @@ pub struct OrbitCamera {
 impl OrbitCamera {
     /// Views the whole box from ahead, above and to the right, as close as possible.
     pub fn frame(min: Vec3, max: Vec3) -> Self {
+        Self::frame_from(min, max, [2.5, 0.45], 1.0)
+    }
+
+    /// Views the whole box from the given yaw and pitch, for a picture of the given aspect.
+    pub fn frame_from(min: Vec3, max: Vec3, [yaw, pitch]: [f32; 2], aspect: f32) -> Self {
         let mut camera = Self {
             target: (min + max) / 2.0,
             distance: 1.0,
-            yaw: 2.5,
-            pitch: 0.45,
+            yaw,
+            pitch,
         };
         let (right, up) = camera.screen_axes();
         let outward = camera.outward();
@@ -30,7 +35,8 @@ impl OrbitCamera {
             .map(|i| {
                 let sign = |bit: usize| if i >> bit & 1 == 0 { -1.0 } else { 1.0 };
                 let corner = half * Vec3::new(sign(0), sign(1), sign(2));
-                let across = corner.dot(right).abs().max(corner.dot(up).abs());
+                let wide = corner.dot(right).abs() / aspect.max(1.0);
+                let across = wide.max(corner.dot(up).abs());
                 corner.dot(outward) + 1.05 * across / tan
             })
             .fold(0.0, f32::max);

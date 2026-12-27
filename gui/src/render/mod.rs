@@ -1,11 +1,13 @@
 //! Draws the scene into an offscreen texture that egui shows behind the panels.
 
 pub mod cabin;
+pub mod diagram;
 pub mod engine;
 pub mod field;
 pub mod mesh;
 #[cfg(test)]
 mod tests;
+pub mod viewport;
 
 use bytemuck::{Pod, Zeroable, cast_slice};
 use eframe::wgpu;

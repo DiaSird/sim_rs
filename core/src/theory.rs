@@ -1,6 +1,8 @@
 //! Compares the solvers with cases that have an exact or a published solution.
 
-use crate::detail::heated_cavity;
+mod field;
+
+use crate::detail::{heated_cavity, heated_cavity_field};
 use crate::embed::Embedding;
 use crate::fluid::{
     Boundary, Euler, Fdm, FlowConfig, FluidSolver, Freestream, Fvm, Prim, Scheme, SimError,
@@ -13,6 +15,8 @@ use crate::structure::{DOF, Elastic, Model, Shell, Solver, StructureError};
 use glam::{DVec3, Vec3};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
+
+pub use field::Field;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Case {
@@ -43,11 +47,12 @@ impl Case {
     }
 }
 
-/// Two curves over the same horizontal axis.
+/// Two curves over the same horizontal axis, and the same case in space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comparison {
     pub theory: Vec<[f64; 2]>,
     pub computed: Vec<[f64; 2]>,
+    pub field: Field,
 }
 
 impl Comparison {
@@ -106,17 +111,25 @@ pub fn compare(case: Case, method: Method) -> Result<Comparison, TheoryError> {
         (Case::Cavity, _) => {
             // G. de Vahl Davis (1983), mean Nusselt number of the hot wall.
             let theory = vec![[3.0, 1.118], [4.0, 2.243], [5.0, 4.519]];
-            let computed = theory
+            let mut computed: Vec<_> = theory[..2]
                 .iter()
                 .map(|p| [p[0], heated_cavity(10.0_f64.powf(p[0]), 32)])
                 .collect();
-            Comparison { theory, computed }
+            let (nusselt, temperature) = heated_cavity_field(1e5, 32);
+            computed.push([5.0, nusselt]);
+            Comparison {
+                theory,
+                computed,
+                field: Field::cavity(&temperature, 32),
+            }
         }
     })
 }
 
 fn shock_tube<S: Scheme>() -> Result<Comparison, SimError> {
     const END: f32 = 0.2;
+    /// Moments recorded for the picture over position and time.
+    const ROWS: usize = 40;
     let state = |rho, p| Prim {
         rho,
         vel: [0.0; 3],
@@ -144,13 +157,22 @@ fn shock_tube<S: Scheme>() -> Result<Comparison, SimError> {
     let index: Vec<usize> = (0..200).map(|i| grid.index(i, 1, 1)).collect();
     let mut s = Euler::<S>::new(Arc::new(grid), Arc::new(embed), config)?;
     s.set_state(|p| if p.x < 0.5 { left } else { right });
-    let mut left_over = END;
-    loop {
-        left_over = END - s.step_capped(left_over)?.time;
-        if left_over <= 1e-6 {
-            break;
+    let density = |s: &Euler<S>| index.iter().map(|&c| s.prim(c).rho).collect::<Vec<_>>();
+    let mut rows = vec![density(&s)];
+    let mut now = 0.0;
+    for row in 1..=ROWS {
+        let end = END * row as f32 / ROWS as f32;
+        loop {
+            now = s.step_capped(end - now)?.time;
+            if end - now <= 1e-6 {
+                break;
+            }
         }
+        rows.push(density(&s));
     }
+    let field = Field::over_time(&rows, |x, t| {
+        exact_riemann(left, right, (x - 0.5) / (t * END).max(1e-9)).rho
+    });
     let points = || (0..200).map(|i| f64::from(axis.center(i)));
     Ok(Comparison {
         theory: points()
@@ -165,6 +187,7 @@ fn shock_tube<S: Scheme>() -> Result<Comparison, SimError> {
             .zip(&index)
             .map(|(x, &c)| [x, f64::from(s.prim(c).rho)])
             .collect(),
+        field,
     })
 }
 
@@ -200,7 +223,22 @@ fn sphere<S: Scheme>() -> Result<Comparison, SimError> {
         bands[band].1 += area;
     }
     let angle = |i: usize| (i as f64 + 0.5) * 180.0 / BANDS as f64;
+    let theory: Vec<f64> = (0..mesh.triangles.len())
+        .map(|t| {
+            let cos = f64::from(mesh.normal(t).x);
+            2.25_f64.mul_add(-cos.mul_add(-cos, 1.0), 1.0)
+        })
+        .collect();
+    let computed: Vec<f64> = cp.iter().map(|&v| f64::from(v)).collect();
+    let field = Field::from_triangles(
+        mesh.vertices.clone(),
+        mesh.triangles.clone(),
+        &computed,
+        &theory,
+        0.0,
+    );
     Ok(Comparison {
+        field,
         theory: (0..BANDS)
             .map(|i| {
                 [
@@ -278,19 +316,29 @@ fn hole() -> Result<Comparison, StructureError> {
         let corners = m.shells[cell..cell + 2].iter().flat_map(|s| s.nodes);
         let r = corners.map(|n| m.nodes[n as usize].length()).sum::<f64>() / 6.0;
         if r < 6.0 {
-            theory.push([r, kirsch(r)]);
+            theory.push([r, kirsch(r, FRAC_PI_2)]);
             computed.push([r, mean]);
         }
     }
-    Ok(Comparison { theory, computed })
+    let field = Field::around_hole(&m, N + 1, &stress, kirsch);
+    Ok(Comparison {
+        theory,
+        computed,
+        field,
+    })
 }
 
-/// Von Mises stress at distance `r` across the pull, for a unit remote stress.
-fn kirsch(r: f64) -> f64 {
+/// Von Mises stress for a unit remote stress, at distance `r` and `angle` from the pull.
+fn kirsch(r: f64, angle: f64) -> f64 {
     let q = 1.0 / (r * r);
-    let along = (1.5 * q).mul_add(q, 0.5_f64.mul_add(q, 1.0));
-    let across = 1.5 * q.mul_add(-q, q);
-    crate::structure::von_mises([along, across, 0.0])
+    let (sin, cos) = (2.0 * angle).sin_cos();
+    let radial = 0.5
+        * (3.0 * q)
+            .mul_add(q, 4.0_f64.mul_add(-q, 1.0))
+            .mul_add(cos, 1.0 - q);
+    let hoop = 0.5 * (3.0 * q).mul_add(q, 1.0).mul_add(-cos, 1.0 + q);
+    let shear = -0.5 * (3.0 * q).mul_add(-q, 2.0_f64.mul_add(q, 1.0)) * sin;
+    crate::structure::von_mises([radial, hoop, shear])
 }
 
 /// Hoop stress in MPa over the radius in m, for 55 kPa and a 2 mm skin.
@@ -301,7 +349,9 @@ fn cylinder() -> Result<Comparison, StructureError> {
     let mut out = Comparison {
         theory: Vec::new(),
         computed: Vec::new(),
+        field: Field::default(),
     };
+    let mut across = 0.0;
     for radius in [1.0, 1.5, 2.0, 2.5, 3.0] {
         let mut m = Model::default();
         for i in 0..=M {
@@ -342,7 +392,17 @@ fn cylinder() -> Result<Comparison, StructureError> {
         m.springs.extend(supports.map(|(n, d)| (n, d, 1e15)));
         let stress = m.stress(&Solver::new(&m)?.solve(&load));
         let band = &stress[M / 2 * N * 2..(M / 2 + 1) * N * 2];
-        out.theory.push([radius, p * radius / t / 1e6]);
+        let ideal = p * radius / t / 1e6;
+        across += radius;
+        out.field.append(&Field::shells(
+            &m,
+            Vec3::Y * across as f32,
+            &stress,
+            1e-6,
+            ideal,
+        ));
+        across += radius + 0.5;
+        out.theory.push([radius, ideal]);
         out.computed
             .push([radius, band.iter().sum::<f64>() / band.len() as f64 / 1e6]);
     }
@@ -356,6 +416,13 @@ mod tests {
     fn error(case: Case, method: Method) -> f64 {
         let c = compare(case, method).unwrap();
         assert_eq!(c.theory.len(), c.computed.len());
+        let f = &c.field;
+        let nodes = f.points.len();
+        assert!(nodes > 500 && f.computed.len() == nodes);
+        assert!(f.theory.as_ref().is_none_or(|t| t.len() == nodes));
+        assert_eq!(f.theory.is_none(), case == Case::Cavity);
+        assert!(f.computed.iter().all(|v| v.is_finite()));
+        assert!(f.triangles.iter().flatten().all(|&n| (n as usize) < nodes));
         println!("{case:?} {method:?}: {:.1} %", 100.0 * c.error());
         c.error()
     }

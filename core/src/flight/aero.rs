@@ -8,7 +8,7 @@ const ELEVATOR_EFFECT: f64 = 0.5;
 const RUDDER_EFFECT: f64 = 0.5;
 const AILERON_EFFECT: f64 = 0.4;
 /// Span fractions covered by the aileron.
-const AILERON_SPAN: (f64, f64) = (0.70, 0.95);
+pub const AILERON_SPAN: (f64, f64) = (0.70, 0.95);
 const ZERO_LIFT_DRAG: f64 = 0.020;
 const OSWALD: f64 = 0.80;
 /// Moment coefficient of the cambered wing about its aerodynamic centre.

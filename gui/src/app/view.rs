@@ -1,21 +1,24 @@
 //! The 3D view: what is drawn, the camera and clicks on parts.
 
 use super::Craft;
-use super::layers::{FUSELAGE, bytes, color, darken_ends, interior, overlay, pick, stress_range};
+use super::layers::{
+    FUSELAGE, darken_ends, interior, overlay, paint_look, part_color, pick, stress_range,
+};
 use super::state::{Focus, UiState, ViewMode};
 use crate::camera::OrbitCamera;
 use crate::colormap::rgba;
 use crate::i18n::Translator;
 use crate::render::mesh::{Mesh, SmoothBody, style};
-use crate::render::{Layer, Look, SceneRenderer, cabin, field, light};
+use crate::render::viewport::Canvas;
+use crate::render::{Layer, Look, cabin, field, light};
 use eframe::egui::{self, Color32, Sense};
-use eframe::{egui_wgpu, wgpu};
+use eframe::egui_wgpu;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use sim_core::detail::{CabinField, CabinHandle};
 use sim_core::flight::atmosphere;
 use sim_core::geometry::Part;
 use sim_core::sim::Snapshot;
-use sim_core::structure::{StressResult, door_centers};
+use sim_core::structure::StressResult;
 use std::sync::Arc;
 
 /// Identifies what the layers currently hold.
@@ -32,9 +35,7 @@ pub struct View {
     camera: Option<OrbitCamera>,
     /// Focus and aircraft the camera was set up for.
     framed: Option<(u64, Focus)>,
-    gpu: egui_wgpu::RenderState,
-    renderer: SceneRenderer,
-    texture: Option<egui::TextureId>,
+    canvas: Canvas,
     shown: Option<Shown>,
     body: Option<(u64, SmoothBody)>,
     /// Free area between the panels, from the previous frame.
@@ -53,9 +54,7 @@ impl View {
         Self {
             camera: None,
             framed: None,
-            renderer: SceneRenderer::new(&gpu.device, &gpu.queue),
-            gpu,
-            texture: None,
+            canvas: Canvas::new(gpu),
             shown: None,
             body: None,
             central: None,
@@ -132,29 +131,12 @@ impl View {
             * Mat4::from_scale(Vec3::new(zoom, zoom, 1.0));
         self.view_proj = place * camera.view_proj(size[0] as f32 / size[1].max(1) as f32);
         let look = self.look(craft, state, &camera);
-        let (view, recreated) = self.renderer.render(size, &look);
-        let texture = match self.texture {
-            Some(id) if !recreated => id,
-            old => {
-                let mut egui_renderer = self.gpu.renderer.write();
-                let (device, filter) = (&self.gpu.device, wgpu::FilterMode::Linear);
-                if let Some(id) = old {
-                    egui_renderer.update_egui_texture_from_wgpu_texture(device, view, filter, id);
-                    id
-                } else {
-                    egui_renderer.register_native_texture(device, view, filter)
-                }
-            }
-        };
-        self.texture = Some(texture);
+        let texture = self.canvas.draw(size, &look);
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ui.painter().image(texture, self.full, uv, Color32::WHITE);
     }
 
     fn look(&self, craft: &Craft, state: &UiState, camera: &OrbitCamera) -> Look {
-        let (f, c) = (&craft.spec.fuselage, &craft.spec.cabin);
-        let v = |x: f64, y: f64, z: f64, w: f64| Vec4::new(x as f32, y as f32, z as f32, w as f32);
-        let solid = |text: &str| Vec3::from(color(text)).extend(1.0);
         // Cut away the half that faces the camera.
         let side = if camera.eye().y >= camera.target.y {
             1.0
@@ -169,33 +151,12 @@ impl View {
                 Vec4::new(0.0, side, 0.0, side * y)
             }
         };
-        let doors = door_centers(&craft.spec);
         Look {
             view_proj: self.view_proj,
             light: light(state.mode == ViewMode::Paint),
             eye: camera.eye().extend(1.0),
             clip,
-            belly: solid(&craft.spec.paint.belly),
-            stripe: solid(&craft.spec.paint.stripe),
-            body: v(
-                f.length.value,
-                f.nose_length.value,
-                f.height.value / 2.0,
-                f.width.value / 2.0,
-            ),
-            windows: v(
-                c.first_row_x.value,
-                c.last_row_x.value,
-                c.window_pitch.value,
-                c.window_z.value,
-            ),
-            openings: v(
-                c.window_width.value,
-                c.window_height.value,
-                c.floor_z.value,
-                c.door_height.value,
-            ),
-            doors: v(doors[0], doors[1], c.door_width.value, 0.0),
+            ..paint_look(&craft.spec)
         }
     }
 
@@ -275,16 +236,17 @@ impl View {
                 if let Focus::Cabin(x) = state.focus {
                     mesh.limit(cabin::extent(&craft.spec, x));
                 }
-                self.renderer.set(Layer::Body, &mesh);
+                self.canvas.renderer.set(Layer::Body, &mesh);
             } else {
                 self.upload_body(craft, state, None, clipped, keep);
             }
         } else {
             self.upload_body(craft, state, snapshot, clipped, keep);
         }
-        self.renderer
+        self.canvas
+            .renderer
             .set(Layer::Interior, &interior(craft, state, cabin.as_deref()));
-        self.renderer.set(
+        self.canvas.renderer.set(
             Layer::Slice,
             &overlay(craft, state, snapshot, cabin.as_deref()),
         );
@@ -314,15 +276,7 @@ impl View {
             ViewMode::Paint | ViewMode::Stress => None,
         });
         let painted = values.is_none_or(Vec::is_empty);
-        let paint = &craft.spec.paint;
-        body.paint(|part| {
-            bytes(color(match craft.surface.parts[part].part {
-                Part::Fuselage => &paint.fuselage,
-                Part::Wing | Part::HTail => &paint.wing,
-                Part::VTail => &paint.tail,
-                Part::Nacelle => &paint.nacelle,
-            }))
-        });
+        body.paint(|part| part_color(&craft.spec.paint, craft.surface.parts[part].part));
         if let Some(values) = values.filter(|_| !painted) {
             let range = state.flow_range();
             body.shade(values, |v| rgba(v, range));
@@ -355,7 +309,7 @@ impl View {
         if let Focus::Cabin(x) = state.focus {
             mesh.limit(cabin::extent(&craft.spec, x));
         }
-        self.renderer.set(Layer::Body, &mesh);
+        self.canvas.renderer.set(Layer::Body, &mesh);
     }
 
     /// Camera control and selection of parts in the free area between the panels.

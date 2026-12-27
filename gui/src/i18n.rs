@@ -174,6 +174,9 @@ mod tests {
             include_str!("style.rs"),
             include_str!("app/state.rs"),
             include_str!("flight.rs"),
+            include_str!("flight/analysis.rs"),
+            include_str!("flight_view.rs"),
+            include_str!("theory_view.rs"),
             include_str!("i18n.rs"),
             include_str!("main.rs"),
         ];

@@ -143,6 +143,7 @@ impl Room {
         let (u, w) = (self.u.clone(), self.w.clone());
         let at_u = |i: usize, k: usize| u[k * (nx + 1) + i];
         let at_w = |i: usize, k: usize| w[k * nx + i];
+
         for k in 1..nz - 1 {
             for i in 1..nx {
                 let (left, right) = (k * nx + i - 1, k * nx + i);
@@ -150,6 +151,7 @@ impl Room {
                     continue;
                 }
                 let c = at_u(i, k);
+
                 // Beside a solid wall the air sticks, half a cell away.
                 let beside = |side: usize, v: f64| {
                     let (a, b) = if side == 0 {
@@ -163,20 +165,25 @@ impl Room {
                         -c
                     }
                 };
+
                 let (e, l) = (at_u(i + 1, k), at_u(i - 1, k));
                 let (n, s) = (beside(1, at_u(i, k + 1)), beside(0, at_u(i, k - 1)));
+
                 let (wn, ws) = (
                     0.5 * (at_w(i - 1, k + 1) + at_w(i, k + 1)),
                     0.5 * (at_w(i - 1, k) + at_w(i, k)),
                 );
+
                 let flux = carried(0.5 * (c + e), c, e, nu, h)
                     - carried(0.5 * (c + l), l, c, nu, h)
                     + carried(wn, c, n, nu, h)
                     - carried(ws, s, c, nu, h);
+
                 let friction = nu * 4.0_f64.mul_add(-c, e + l + n + s) / (h * h);
                 self.u[k * (nx + 1) + i] = dt.mul_add(friction - flux / h, c);
             }
         }
+
         for k in 1..nz {
             for i in 1..nx - 1 {
                 let (below, above) = ((k - 1) * nx + i, k * nx + i);
@@ -184,6 +191,7 @@ impl Room {
                     continue;
                 }
                 let c = at_w(i, k);
+
                 let beside = |side: usize, v: f64| {
                     let (a, b) = if side == 0 {
                         (below - 1, above - 1)
@@ -196,26 +204,31 @@ impl Room {
                         -c
                     }
                 };
+
                 let up = if k < nz {
                     w[(k + 1).min(nz) * nx + i]
                 } else {
                     c
                 };
                 let down = at_w(i, k - 1);
+
                 let (e, l) = (beside(1, at_w(i + 1, k)), beside(0, at_w(i - 1, k)));
                 let (ue, ul) = (
                     0.5 * (at_u(i + 1, k - 1) + at_u(i + 1, k)),
                     0.5 * (at_u(i, k - 1) + at_u(i, k)),
                 );
+
                 let flux = carried(0.5 * (c + up), c, up, nu, h)
                     - carried(0.5 * (c + down), down, c, nu, h)
                     + carried(ue, c, e, nu, h)
                     - carried(ul, l, c, nu, h);
+
                 let friction = nu * 4.0_f64.mul_add(-c, up + down + e + l) / (h * h);
                 let warm = 0.5_f64.mul_add(
                     self.temperature[below] + self.temperature[above],
                     -self.fluid.reference,
                 );
+
                 self.w[k * nx + i] =
                     dt.mul_add(self.fluid.buoyancy.mul_add(warm, friction - flux / h), c);
             }
@@ -231,6 +244,7 @@ impl Room {
     fn project(&mut self, dt: f64) {
         const RELAX: f64 = 1.8;
         const SWEEPS: usize = 60;
+
         let (nx, nz, h) = (self.nx, self.nz, self.h);
         let scale = h * h / dt;
         let source: Vec<f64> = (0..nx * nz)
@@ -243,6 +257,7 @@ impl Room {
             })
             .collect();
         let mut p = std::mem::take(&mut self.p);
+
         for sweep in 0..SWEEPS {
             let mut largest = 0.0_f64;
             for color in 0..2 {
@@ -362,6 +377,12 @@ impl Room {
 /// Square cavity with a hot left and a cold right wall, a standard benchmark. Returns the
 /// steady mean Nusselt number of the hot wall for `n` cells per side at Prandtl number 0.71.
 pub fn heated_cavity(rayleigh: f64, n: usize) -> f64 {
+    heated_cavity_field(rayleigh, n).0
+}
+
+/// Like [`heated_cavity`], with the temperatures of the `n * n` cells, row by row from below.
+/// The hot wall is at 1 and the cold one at 0.
+pub fn heated_cavity_field(rayleigh: f64, n: usize) -> (f64, Vec<f64>) {
     let size = n + 2;
     let h = 1.0 / n as f64;
     let cells = (0..size * size)
@@ -399,7 +420,9 @@ pub fn heated_cavity(rayleigh: f64, n: usize) -> f64 {
         }
         last = now;
     }
-    nusselt(&room)
+    let inner = (1..=n).flat_map(|k| (1..=n).map(move |i| k * size + i));
+    let temperature = inner.map(|c| room.temperature[c]).collect();
+    (nusselt(&room), temperature)
 }
 
 #[cfg(test)]

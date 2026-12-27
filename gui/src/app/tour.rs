@@ -5,6 +5,7 @@
 
 use super::state::{Focus, ViewMode};
 use super::{App, Page};
+use crate::flight_view::Show;
 use crate::i18n::{Language, Translator};
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Vec2};
 use sim_core::sim::{Method, Quantity};
@@ -20,7 +21,7 @@ const CLICK: [u32; 3] = [6, 8, 10];
 const PATIENCE: u64 = 400;
 const FLOW_STEPS: u64 = 1500;
 
-const STEPS: [&str; 10] = [
+const STEPS: [&str; 14] = [
     "overview",
     "pressure",
     "speed",
@@ -29,12 +30,17 @@ const STEPS: [&str; 10] = [
     "cabin",
     "engine",
     "flight",
+    "attitude",
+    "transfer",
     "theory",
+    "theory_structure",
+    "theory_difference",
     "japanese",
 ];
 
 pub struct Tour {
     dir: PathBuf,
+    steps: Vec<&'static str>,
     step: usize,
     frame: u32,
     since: Instant,
@@ -52,9 +58,12 @@ fn save(path: &Path, image: &egui::ColorImage) -> Result<(), image::ImageError> 
 }
 
 impl Tour {
-    pub fn new(dir: PathBuf) -> Self {
+    /// Takes the named pictures, or all if there are no names.
+    pub fn new(dir: PathBuf, only: &[String]) -> Self {
+        let wanted = |s: &&str| only.is_empty() || only.iter().any(|o| o == s);
         Self {
             dir,
+            steps: STEPS.into_iter().filter(wanted).collect(),
             step: 0,
             frame: 0,
             since: Instant::now(),
@@ -83,7 +92,7 @@ impl Tour {
     fn enter(&mut self, app: &mut App) {
         self.click = None;
         let state = &mut app.state;
-        match STEPS[self.step] {
+        match self.steps[self.step] {
             "pressure" => {
                 state.method = Method::Fvm;
                 state.running = true;
@@ -114,9 +123,26 @@ impl Tour {
                 state.focus = Focus::Aircraft;
                 app.page = Page::Flight;
             }
+            "attitude" | "transfer" => {
+                app.page = Page::Flight;
+                let show = if self.steps[self.step] == "attitude" {
+                    Show::Aircraft
+                } else {
+                    Show::Transfer
+                };
+                if let Some(view) = &mut app.flight.view {
+                    view.show = show;
+                }
+            }
             "theory" => {
                 app.page = Page::Theory;
                 app.theory.run_all();
+            }
+            "theory_structure" => app.theory.find = Some(Case::Hole),
+            "theory_difference" => {
+                if let Some(view) = &mut app.theory.view {
+                    view.difference = true;
+                }
             }
             "japanese" => {
                 app.page = Page::Flow;
@@ -133,7 +159,7 @@ impl Tour {
             let shown = snapshot.as_ref().and_then(|s| s.slice.as_ref());
             shown.is_some_and(|s| s.quantity == quantity)
         };
-        match STEPS[self.step] {
+        match self.steps[self.step] {
             "pressure" => {
                 slice(Quantity::Pressure) && snapshot.as_ref().is_some_and(|s| s.step >= FLOW_STEPS)
             }
@@ -149,6 +175,7 @@ impl Tour {
             }
             "engine" => matches!(app.state.focus, Focus::Engine(_)),
             "flight" => app.flight.time() >= 480.0,
+            "attitude" | "transfer" => app.flight.time() > 0.0,
             "theory" => app.theory.finished() == Case::ALL.len(),
             _ => snapshot.is_some(),
         }
@@ -157,7 +184,9 @@ impl Tour {
     /// Called at the end of every frame. Returns `false` when the tour is over.
     pub fn advance(&mut self, app: &mut App, ctx: &egui::Context, busy: Option<f32>) -> bool {
         ctx.request_repaint();
-        let name = STEPS[self.step];
+        let Some(&name) = self.steps.get(self.step) else {
+            return false;
+        };
         if self.frame == 0 {
             self.since = Instant::now();
             self.enter(app);
@@ -190,7 +219,7 @@ impl Tour {
         });
         self.step += 1;
         self.frame = 0;
-        self.step < STEPS.len()
+        self.step < self.steps.len()
     }
 }
 

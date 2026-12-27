@@ -96,6 +96,44 @@ pub fn chart(ui: &mut egui::Ui, title: &str, lines: &[Line<'_>], least: f64, hei
     }
 }
 
+/// Draws a horizontal color scale with its title and end values into the lower left corner.
+pub fn color_strip(
+    painter: &egui::Painter,
+    view: Rect,
+    title: &str,
+    ends: [String; 2],
+    color: impl Fn(f32) -> [f32; 3],
+) {
+    const STEPS: usize = 48;
+    let bar = Rect::from_min_size(view.left_bottom() + vec2(12.0, -26.0), vec2(150.0, 8.0));
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let [r, g, b] = color(t).map(|c| (c * 255.0).round() as u8);
+        for y in [bar.top(), bar.bottom()] {
+            let x = egui::lerp(bar.x_range(), t);
+            mesh.colored_vertex(pos2(x, y), Color32::from_rgb(r, g, b));
+        }
+        if i > 0 {
+            let n = 2 * i as u32;
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n - 1, n + 1, n);
+        }
+    }
+    painter.add(mesh);
+    let text = Color32::from_rgb(222, 229, 240);
+    let font = FontId::proportional(11.0);
+    let above = bar.left_top() - vec2(0.0, 3.0);
+    painter.text(above, Align2::LEFT_BOTTOM, title, font.clone(), text);
+    let below = [
+        (bar.left_bottom(), Align2::LEFT_TOP),
+        (bar.right_bottom(), Align2::RIGHT_TOP),
+    ];
+    for ((at, align), end) in below.into_iter().zip(ends) {
+        painter.text(at + vec2(0.0, 1.0), align, end, font.clone(), text);
+    }
+}
+
 /// Artificial horizon seen from the cockpit. Angles are in radians.
 pub fn horizon(ui: &mut egui::Ui, roll: f64, pitch: f64, size: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::hover());
