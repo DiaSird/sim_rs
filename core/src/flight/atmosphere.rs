@@ -16,11 +16,14 @@ pub fn atmosphere(altitude_m: f64) -> Air {
     const R: f64 = 287.053;
     const G_OVER_R: f64 = super::dynamics::GRAVITY / R;
     const LAPSE: f64 = 0.0065;
+
     let temperature = LAPSE.mul_add(-altitude_m.min(11_000.0), 288.15);
     let mut pressure = 101_325.0 * (temperature / 288.15).powf(G_OVER_R / LAPSE);
+
     if altitude_m > 11_000.0 {
         pressure *= (-G_OVER_R * (altitude_m - 11_000.0) / temperature).exp();
     }
+
     Air {
         pressure,
         temperature,

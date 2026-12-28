@@ -40,6 +40,18 @@ fn vertex(
     return Varying(scene.view_proj * vec4(position, 1.0), normal, color, position, style);
 }
 
+// Lines lie on surfaces. They are moved a little towards the eye, or half of them would vanish.
+@vertex
+fn line_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) style: u32,
+    @location(3) color: vec4<f32>,
+) -> Varying {
+    let near = mix(position, scene.eye.xyz, 0.002);
+    return Varying(scene.view_proj * vec4(near, 1.0), normal, color, position, style);
+}
+
 // 1 inside a shape whose signed distance `d` is negative, with a soft edge one pixel wide.
 fn inside(d: f32, pixel: f32) -> f32 {
     return 1.0 - smoothstep(-pixel, pixel, d);

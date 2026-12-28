@@ -3,11 +3,11 @@
 use crate::app::layers::{darken_ends, part_color};
 use crate::colormap::rgba;
 use crate::render::diagram::{ORANGE, floor, nice_step, surface, tube};
-use crate::render::mesh::{Mesh, SmoothBody, style};
+use crate::render::mesh::{Mesh, Rgba, SmoothBody, style};
 use glam::{Mat3, Vec2, Vec3};
 use sim_core::aircraft::AircraftSpec;
 use sim_core::flight::{Complex, Sample, State, TransferFunction};
-use sim_core::geometry::{SurfaceModel, build_controlled, build_surface};
+use sim_core::geometry::{Deflection, SurfaceModel, build_controlled, build_surface};
 use std::collections::VecDeque;
 
 /// Points drawn of the flight path.
@@ -36,7 +36,7 @@ pub fn turned(state: &State, heading: f64) -> Mat3 {
 }
 
 /// The aircraft with deflected controls, in its own coordinates.
-pub fn aircraft_mesh(plane: &Plane, spec: &AircraftSpec, deflection: [f64; 3]) -> Mesh {
+pub fn aircraft_mesh(plane: &Plane, spec: &AircraftSpec, deflection: &Deflection) -> Mesh {
     let mut mesh = plane.body.mesh.clone();
     let controlled = build_controlled(spec, deflection);
     let mut first = 0;
@@ -225,6 +225,11 @@ impl Relief {
 }
 
 impl Plane {
+    /// Colors of all corners of [`aircraft_mesh`] for one value per surface triangle.
+    pub fn colors(&self, values: &[Vec<f32>], color: impl Fn(f32) -> Rgba) -> Option<Vec<Rgba>> {
+        self.body.colors(values, color)
+    }
+
     pub fn new(spec: &AircraftSpec) -> Self {
         let model = build_surface(spec);
         let mut body = SmoothBody::new(&model, |part| {
@@ -283,7 +288,13 @@ mod tests {
             };
             assert!(inside(&p.solid) && inside(&p.curtain));
             let plane = Plane::new(spec);
-            let mesh = aircraft_mesh(&plane, spec, [0.1; 3]);
+            let turned = Deflection {
+                elevator: 0.1,
+                aileron: 0.1,
+                rudder: 0.1,
+                flaps: 0.1,
+            };
+            let mesh = aircraft_mesh(&plane, spec, &turned);
             assert_eq!(mesh.vertices.len(), plane.body.mesh.vertices.len());
             assert!(mesh.colors.iter().filter(|c| **c == ORANGE).count() > 100);
             for channel in Channel::ALL {

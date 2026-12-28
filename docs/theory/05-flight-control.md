@@ -1,7 +1,7 @@
 # 5. Flight control
 
 Code: [`core/src/flight`](../../core/src/flight): `transfer.rs`, `linear.rs`, `autopilot.rs`,
-`simulation.rs`.
+`simulation.rs`, `mission.rs`.
 
 ## 5.1 Transfer functions
 
@@ -169,7 +169,72 @@ and for roll $L_\phi(s) = (K_ps + K_\phi)\,\dfrac{\phi}{\delta_a}(s)\,\dfrac{1}{
 Common targets are 45° and 6 dB. The program scans 4000 points from 0.001 to 100 rad/s,
 interpolates the crossings and reports the smallest margins.
 
-## 5.8 Limits
+## 5.8 From runway to runway
 
-There is no wind or gust, no sensor noise, no structural mode, no flap or landing gear, and no
-take-off or landing. The control laws are textbook designs, not those of Boeing or Airbus.
+The same inner loops fly the whole mission. Only the commands to them change with the phase:
+
+| Phase | Pitch command | Thrust | Ends when |
+| --- | --- | --- | --- |
+| Take-off roll | none | full | $V = 1.08\,V_s$ |
+| Rotation | attitude rises at 3°/s to 8.5° | full | 12 m above the ground |
+| Climb | climb rate, up to about 11 m/s | speed | 20 m below cruise altitude |
+| Cruise | altitude | Mach number | the descent path is met |
+| Descent | path with a slope of 3.8 %, then level at 900 m | speed | 28 km to go |
+| Approach | level until the glide path of 3° is met, then down along it | $1.3\,V_s$ | the flare height is reached |
+| Flare | sink rate falls with the height | speed | the wheels touch |
+| Landing roll | nose is lowered, spoilers, brakes | idle | standstill |
+
+$V_s$ is the stall speed for the present flap setting,
+$V_s = \sqrt{2mg/(\rho S C_{L,\max})}$.
+
+**Path.** On a path of slope $\gamma$ and height $h_p$, the commanded climb rate is
+$\dot h_c = 0.12\,(h_p - h) - \gamma V$.
+
+**Flare.** The sink rate is tied to the height above the runway,
+
+$$
+\dot h_c = -0.5\ \text{m/s} - \frac{h}{5\ \text{s}},
+$$
+
+so the height decays exponentially. The flight path lags behind this command, so the program asks for
+more than the difference. The three aircraft touch down at 1.9 to 2.5 m/s. That is firm for an airliner,
+whose touchdowns are usually below about 1 m/s.
+
+**Course.** A heading correction in proportion to the distance from the centre line leads back to it.
+
+## 5.9 Flying by hand
+
+With *Hold the attitude* the stick works as in a fly-by-wire aircraft: it commands how fast pitch and
+bank change, up to 2.9°/s and 17°/s, and the loops of section 5.3 hold the attitude when it is released.
+The bank angle stops at 46°. The elevator that a steady pull needs is known in advance, so it is added
+directly instead of waiting for an error:
+
+$$
+\delta_e = -\frac{C_{m\alpha}\,\Delta\alpha + C_{mq}\,\hat q}{C_{m\delta_e}}, \qquad
+\Delta\alpha = \frac{mVq_c}{\bar qS\,C_{L\alpha}}
+$$
+
+A roll gets the aileron that balances its damping, and the damper $K_p$ acts only on the difference from
+the commanded roll rate. Without this the bank would trail the stick by $2\zeta/\omega = 2$ s:
+
+$$
+\delta_a = K_\phi(\phi_c - \phi) - K_p(p - p_c) - \frac{L_p}{L_{\delta_a}}\,p_c
+$$
+
+With *Hold the attitude* switched off the stick moves the surfaces directly, and the natural modes of
+[section 4.7](04-flight-dynamics.md#47-natural-modes) can be felt.
+
+What to look for in the pictures:
+
+- **Pulling up**: more suction on top of the wing, higher load factor, more stress at the wing root.
+- **Rolling**: the ailerons load one wing and relieve the other. As the roll builds up, the falling wing
+  meets the air at a higher incidence, which opposes the roll.
+- **Rudder**: the fin is loaded from the side, and the stress at its root grows.
+
+The charts compare the lift of the flight model with the lift of the computed flow
+([section 2.8](02-fluid-flow.md#28-following-a-flight)).
+
+## 5.10 Limits
+
+There is no wind or gust, no sensor noise and no structural mode. Engine failure, a rejected take-off and
+a go-around are not covered. The control laws are textbook designs, not those of Boeing or Airbus.

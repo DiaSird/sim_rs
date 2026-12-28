@@ -1,13 +1,17 @@
 use super::{
-    Command, Domain, Method, Quantity, Shared, SimConfig, Slice, SliceRequest, Snapshot, Status,
+    Command, Domain, Maneuver, Method, Quantity, Shared, SimConfig, Slice, SliceRequest, Snapshot,
+    Status, mark,
 };
 use crate::embed::{Embedding, flag};
+use crate::flight::AeroModel;
 use crate::fluid::{
     Euler, Fdm, FlowConfig, FluidSolver, Forces, Fvm, SimError, SurfaceSampler, SurfaceState,
     estimate_bytes, forces,
 };
-use crate::geometry::{SurfaceModel, build_surface};
-use crate::grid::Grid;
+use crate::geometry::{SurfaceModel, build_controlled, build_surface};
+use crate::grid::{Grid, NG};
+use glam::Vec3;
+use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
@@ -21,6 +25,9 @@ struct Case {
     model: Arc<SurfaceModel>,
     grid: Arc<Grid>,
     embed: Arc<Embedding>,
+    walls: Arc<Vec<[Vec3; 4]>>,
+    /// Centre of gravity, about which the aircraft turns.
+    center: Vec3,
     sampler: SurfaceSampler,
     solver: Box<dyn FluidSolver>,
 }
@@ -87,8 +94,8 @@ impl<F: Fn()> Worker<F> {
             loop {
                 match self.inbox.try_recv() {
                     Ok(c) => {
+                        changed |= !matches!(c, Command::Steer(_));
                         self.apply(c);
-                        changed = true;
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
@@ -128,6 +135,7 @@ impl<F: Fn()> Worker<F> {
                     case.solver.set_freestream(config.flow);
                 }
             }
+            Command::Steer(maneuver) => self.steer(maneuver),
             Command::SetSlice(slice) => self.slice = slice,
             Command::Run(run) => {
                 self.running = run && self.error.is_none();
@@ -141,6 +149,18 @@ impl<F: Fn()> Worker<F> {
                     case.solver.corrupt();
                 }
             }
+        }
+    }
+
+    fn steer(&mut self, maneuver: Maneuver) {
+        let Some(config) = &mut self.config else {
+            return;
+        };
+        config.flow = config.allowed_flow(maneuver.flow);
+        if let Some(case) = self.case.as_mut().filter(|_| !self.stale) {
+            let controlled = build_controlled(&config.aircraft, &maneuver.deflection);
+            let walls = case.embed.moving(&controlled, maneuver.rates, case.center);
+            case.solver.steer(config.flow, walls);
         }
     }
 
@@ -212,6 +232,9 @@ impl<F: Fn()> Worker<F> {
             status,
             model: None,
             exposed: Arc::default(),
+            walls: Arc::default(),
+            spacing: 0.0,
+            dims: [0; 3],
             surface: SurfaceState::default(),
             slice: None,
             step: self.step,
@@ -232,6 +255,9 @@ impl<F: Fn()> Worker<F> {
             snapshot.slice = Some(cut(case, &self.slice, config));
             snapshot.model = Some(Arc::clone(&case.model));
             snapshot.exposed = Arc::clone(case.sampler.exposed());
+            snapshot.walls = Arc::clone(&case.walls);
+            snapshot.spacing = case.grid.spacing();
+            snapshot.dims = case.grid.dims();
             snapshot.cells = case.grid.cells();
             snapshot.bytes = case.solver.bytes();
         }
@@ -250,7 +276,7 @@ fn build(config: &SimConfig) -> Result<Case, SimError> {
     }
     let model = Arc::new(build_surface(&config.aircraft));
     let (lo, hi) = model.bounds();
-    let whole = Grid::around(lo, hi, model.length, config.cells);
+    let whole = Grid::with_extent(lo, hi, model.length, config.cells, config.extent);
     let grid = Arc::new(match config.domain {
         Domain::Full => whole,
         Domain::Half => whole.right_half(),
@@ -261,7 +287,11 @@ fn build(config: &SimConfig) -> Result<Case, SimError> {
         Domain::Half => SurfaceSampler::mirrored(&model, &embed, grid.spacing()),
     };
     let solver = new_solver(config, &grid, &embed)?;
+    let walls = Arc::new(wall_faces(&grid, &embed, config.domain == Domain::Half));
+    let center = Vec3::X * AeroModel::new(&config.aircraft).center_x as f32;
     Ok(Case {
+        walls,
+        center,
         model,
         grid,
         embed,
@@ -289,6 +319,39 @@ fn new_solver(
     })
 }
 
+/// The cell faces that separate the flow from the body, each once.
+fn wall_faces(grid: &Grid, embed: &Embedding, half: bool) -> Vec<[Vec3; 4]> {
+    let stride = grid.stride();
+    let mut seen = HashSet::new();
+    let mut faces = Vec::new();
+    for w in &embed.walls {
+        let (axis, cell) = (w.axis as usize, w.cell as usize);
+        let lower = if w.plus { cell } else { cell - stride[axis] };
+        if !seen.insert((lower, axis)) {
+            continue;
+        }
+        let at = [
+            cell % stride[1] - NG,
+            cell % stride[2] / stride[1] - NG,
+            cell / stride[2] - NG,
+        ];
+        let (b, c) = [(1, 2), (0, 2), (0, 1)][axis];
+        let corner = |db: usize, dc: usize| {
+            let mut p = Vec3::ZERO;
+            p[axis] = grid.axis(axis).faces[at[axis] + usize::from(w.plus)];
+            p[b] = grid.axis(b).faces[at[b] + db];
+            p[c] = grid.axis(c).faces[at[c] + dc];
+            p
+        };
+        let face = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
+        faces.push(face);
+        if half {
+            faces.push(face.map(|p| p.with_y(-p.y)));
+        }
+    }
+    faces
+}
+
 /// Reads a plane of cells. In a half domain the other side is filled in by symmetry.
 fn cut(case: &Case, request: &SliceRequest, config: &SimConfig) -> Slice {
     let grid = &case.grid;
@@ -303,7 +366,7 @@ fn cut(case: &Case, request: &SliceRequest, config: &SimConfig) -> Slice {
     };
     let at = grid.axis(axis).nearest(wanted);
     // Cell index and coordinate along one direction of the plane.
-    let cells = |a: usize| -> Vec<(usize, f32)> {
+    let along = |a: usize| -> Vec<(usize, f32)> {
         let axis = grid.axis(a);
         let right = (0..axis.n()).map(|i| (i, axis.center(i)));
         if half && a == 1 {
@@ -313,15 +376,40 @@ fn cut(case: &Case, request: &SliceRequest, config: &SimConfig) -> Slice {
             right.collect()
         }
     };
-    let (u, v) = (cells(b), cells(c));
+    let (u, v) = (along(b), along(c));
     let flow = &config.flow;
+    let index = |iu: usize, iv: usize| {
+        let mut i = [at; 3];
+        i[b] = iu;
+        i[c] = iv;
+        grid.index(i[0], i[1], i[2])
+    };
     let mut values = Vec::with_capacity(u.len() * v.len());
-    for &(iv, _) in &v {
-        for &(iu, _) in &u {
-            let mut i = [at; 3];
-            i[b] = iu;
-            i[c] = iv;
-            let cell = grid.index(i[0], i[1], i[2]);
+    let mut cells = Vec::with_capacity(values.capacity());
+    for (row, &(iv, _)) in v.iter().enumerate() {
+        for (column, &(iu, _)) in u.iter().enumerate() {
+            let cell = index(iu, iv);
+            // A wall is stored with the lower of the two cells beside it. The two cells next to
+            // a mirror plane are the same one, with no wall between them.
+            let wall = |next: Option<&(usize, f32)>, now: usize, axis: usize| {
+                next.is_some_and(|&(next, _)| {
+                    let lower = if axis == b {
+                        index(now.min(next), iv)
+                    } else {
+                        index(iu, now.min(next))
+                    };
+                    next != now && case.embed.flags[lower] & flag::wall(axis) != 0
+                })
+            };
+            let mut marks = 0;
+            for (bit, on) in [
+                (mark::SOLID, case.embed.flags[cell] & flag::SOLID != 0),
+                (mark::WALL_U, wall(u.get(column + 1), iu, b)),
+                (mark::WALL_V, wall(v.get(row + 1), iv, c)),
+            ] {
+                marks |= if on { bit } else { 0 };
+            }
+            cells.push(marks);
             values.push(if case.embed.flags[cell] & flag::SOLID != 0 {
                 f32::NAN
             } else {
@@ -335,6 +423,15 @@ fn cut(case: &Case, request: &SliceRequest, config: &SimConfig) -> Slice {
         }
     }
     let center = grid.axis(axis).center(at);
+    let borders = |a: usize| -> Vec<f32> {
+        let faces = &grid.axis(a).faces;
+        if half && a == 1 {
+            let left = faces[1..].iter().rev().map(|y| -y);
+            left.chain(faces.iter().copied()).collect()
+        } else {
+            faces.clone()
+        }
+    };
     let coordinates = |cells: Vec<(usize, f32)>| cells.into_iter().map(|(_, x)| x).collect();
     Slice {
         axis,
@@ -342,6 +439,9 @@ fn cut(case: &Case, request: &SliceRequest, config: &SimConfig) -> Slice {
         quantity: request.quantity,
         u: coordinates(u),
         v: coordinates(v),
+        u_faces: borders(b),
+        v_faces: borders(c),
         values,
+        cells,
     }
 }

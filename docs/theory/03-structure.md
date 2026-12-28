@@ -16,7 +16,8 @@ window corners, door frames and the wing root.
 | Nacelle | cowl shell with ring frames, hanging from pylon beams |
 
 Wings and tails are joined to the nearest fuselage nodes by stiff links. The fuselage is not cut where
-the wing passes. Stringers are not modelled one by one: they enter as a bending thickness larger than
+the wing passes. *Computation grids* in the viewer
+draws the edges of the shells and, behind them, spars, ribs and beams. Stringers are not modelled one by one: they enter as a bending thickness larger than
 the skin, 4 times for the fuselage and 2.5 times for wings and tails. All thicknesses are
 representative estimates.
 
@@ -96,7 +97,14 @@ $$
 
 The program also reports the highest ratio of stress to material strength.
 
-## 3.8 Limits
+## 3.8 Stress while flying by hand
+
+The stiffness matrix does not depend on the flight, so it is factorised once. Each new pressure field
+then needs only a new load vector and one solution, about 15 ms, and the stress follows the flight.
+Inertia relief (section 3.5) balances whatever lift the flow gives, so a pull-up loads the wing with
+more than the weight.
+
+## 3.9 Limits
 
 - Linear and static: no buckling, plasticity, fatigue or vibration.
 - The stress at a sharp corner grows as the mesh is refined. Compare places with each other rather

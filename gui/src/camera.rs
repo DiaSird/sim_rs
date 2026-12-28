@@ -97,7 +97,7 @@ impl OrbitCamera {
             fov,
             aspect.max(0.05),
             self.distance * 0.01,
-            self.distance * 50.0,
+            self.distance * 400.0,
         ) * Mat4::look_at_rh(self.eye(), self.target, Vec3::Z)
     }
 }

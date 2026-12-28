@@ -61,6 +61,20 @@ pub struct UiState {
     /// Factor by which displacements are enlarged.
     pub exaggeration: f32,
     pub throttle: f64,
+    pub mesh: MeshChoice,
+}
+
+/// Computation grids to draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MeshChoice {
+    /// Edges of the finite elements of the skin.
+    pub elements: bool,
+    /// Spars, ribs and beams behind the skin.
+    pub inner: bool,
+    /// Grid of the flow solver on the slice plane.
+    pub flow: bool,
+    /// The stepped body of the flow solver.
+    pub steps: bool,
 }
 
 impl Default for UiState {
@@ -91,11 +105,23 @@ impl Default for UiState {
             },
             exaggeration: 5.0,
             throttle: 0.9,
+            mesh: MeshChoice::default(),
         }
     }
 }
 
 impl UiState {
+    /// Whether the finite element model is drawn. The colors of the flow belong to another grid.
+    pub fn shows_structure(&self) -> bool {
+        let wanted = self.mesh.elements || self.mesh.inner;
+        self.mode == ViewMode::Stress || (wanted && self.mode == ViewMode::Paint)
+    }
+
+    /// Whether the grid of the flow solver can be drawn over the present view.
+    pub fn shows_flow_grid(&self) -> bool {
+        self.focus == Focus::Aircraft && self.mode != ViewMode::Stress
+    }
+
     /// Translation key of a hint about the current settings.
     pub fn advice(&self) -> Option<&'static str> {
         (self.method == Method::Fdm && self.flow.mach >= 0.7).then_some("advice.use_fvm")

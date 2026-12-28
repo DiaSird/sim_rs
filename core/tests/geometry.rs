@@ -1,6 +1,6 @@
 use glam::Vec3;
 use sim_core::aircraft::Catalog;
-use sim_core::geometry::{TriMesh, build_controlled, build_surface};
+use sim_core::geometry::{Deflection, TriMesh, build_controlled, build_surface};
 
 #[test]
 fn every_part_is_closed_and_outward() {
@@ -65,7 +65,7 @@ fn ray_finds_the_near_side() {
 #[test]
 fn control_surfaces_move_the_right_way() {
     for spec in Catalog::load(None).aircraft {
-        let still = build_controlled(&spec, [0.0; 3]);
+        let still = build_controlled(&spec, &Deflection::default());
         let model = build_surface(&spec);
         for ((mesh, moved), plain) in still.iter().zip(&model.parts[1..6]) {
             assert_eq!(mesh.vertices.len(), plain.vertices.len());
@@ -74,7 +74,15 @@ fn control_surfaces_move_the_right_way() {
                 assert!(a.distance(*b) < 1e-4);
             }
         }
-        let turned = build_controlled(&spec, [0.1; 3]);
+        let turned = build_controlled(
+            &spec,
+            &Deflection {
+                elevator: 0.1,
+                aileron: 0.1,
+                rudder: 0.1,
+                flaps: 0.0,
+            },
+        );
         let shift = |part: usize| {
             let (a, b) = (&turned[part], &still[part]);
             let mut sum = Vec3::ZERO;
@@ -90,5 +98,14 @@ fn control_surfaces_move_the_right_way() {
         assert!(shift(0).z > 0.0 && shift(1).z < 0.0, "aileron");
         assert!(shift(2).z < 0.0 && shift(3).z < 0.0, "elevator");
         assert!(shift(4).y < 0.0, "rudder");
+        let lowered = Deflection {
+            flaps: 0.5,
+            ..Deflection::default()
+        };
+        let lowered = build_controlled(&spec, &lowered);
+        for part in 0..2 {
+            let pairs = lowered[part].0.vertices.iter().zip(&still[part].0.vertices);
+            assert!(pairs.map(|(a, b)| a.z - b.z).sum::<f32>() < 0.0, "flaps");
+        }
     }
 }

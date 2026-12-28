@@ -36,6 +36,17 @@ pub fn slice(slice: &Slice, (min, max): (Vec3, Vec3), color: impl Fn(f32) -> Rgb
     mesh
 }
 
+/// The skin of the structure without deformation, with one color per part.
+pub fn painted_structure(field: &StressField, color: impl Fn(usize) -> Rgba) -> Mesh {
+    let mut mesh = Mesh::default();
+    for (tri, part) in field.triangles.iter().zip(&field.parts) {
+        let p = tri.map(|n| field.nodes[n as usize]);
+        let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        mesh.triangle(p, [n; 3], [color(usize::from(*part)); 3], style::LIT);
+    }
+    mesh
+}
+
 /// The structure with its displacement enlarged by `scale`. `keep` selects parts.
 pub fn structure(
     field: &StressField,

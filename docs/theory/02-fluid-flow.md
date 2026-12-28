@@ -134,6 +134,10 @@ $\mathbf{n}_a\cdot\mathbf{n}_b < -0.5$.
 This treatment conserves momentum but not mass exactly at the wall. It is first-order accurate there,
 which is the main source of error on thin parts such as wing tips.
 
+**Showing the grid.** The viewer draws the grid on the slice plane. For FVM the lines are the borders of
+the control volumes; for FDM they connect the cell centres, which are the grid points. Orange marks
+walls. *Aircraft as the flow solver sees it* draws all wall faces, so the steps become visible.
+
 ## 2.6 Outer boundary and symmetry plane
 
 At the far field the one-dimensional Riemann invariants normal to the boundary combine the inner
@@ -170,7 +174,37 @@ $$
 + r\,\frac{\gamma - 1}{2}\,\frac{|\mathbf{v}|^2}{a_\infty^2}, \qquad r = 0.89 .
 $$
 
-## 2.8 Implementation
+## 2.8 Following a flight
+
+When the aircraft is flown by hand ([section 5.9](05-flight-control.md#59-flying-by-hand)) the flow does
+not start again for each new condition. About 20 times a second the flight passes on its Mach number,
+incidence, sideslip, rotation rates and control surface angles, and the solver continues from the
+present flow.
+
+- **Speed and direction.** Seen from the aircraft all air changes its velocity at once, so the change
+  of the free stream is added to every cell while density and pressure stay.
+- **Rotation.** The wall at $\mathbf{r}$ moves at
+  $\boldsymbol\omega\times(\mathbf{r} - \mathbf{r}_{cg})$, and the gas next to it takes over the
+  normal part of that velocity:
+
+$$
+\mathbf{v}_w = \mathbf{v} - \left(\mathbf{v}\cdot\mathbf{n} - w_n\right)\mathbf{n}, \qquad
+w_n = \left(\boldsymbol\omega\times(\mathbf{r} - \mathbf{r}_{cg})\right)\cdot\mathbf{n}
+$$
+
+- **Control surfaces.** A deflected surface turns its normal $\mathbf{n}$ while the cells stay as they
+  are. This needs no new grid.
+
+The grid for this has about 400,000 cells, less than a third of the interactive one, and its far
+field lies 1.5 aircraft lengths away instead of 5.
+
+Limits: local time stepping makes the flow quasi-steady, so delays such as that of the downwash are not
+physical. Turned normals represent small deflections; fully extended flaps change far less than in
+reality. The free stream is limited to Mach 0.2 to 0.9, −8° to 16° incidence and 12° sideslip. The
+landing gear and the spoilers are not part of the flow. The rotation moves the walls only: the
+centrifugal and Coriolis effects on the air are left out.
+
+## 2.9 Implementation
 
 - Fields are separate `f32` arrays per variable. Three states, the time step and a flag byte take
   65 bytes per cell.

@@ -1,7 +1,7 @@
 # 4. Flight dynamics
 
 Code: [`core/src/flight`](../../core/src/flight): `atmosphere.rs`, `aero.rs`, `dynamics.rs`,
-`linear.rs`.
+`linear.rs`, `gear.rs`.
 
 This chapter uses body axes as is usual in flight mechanics: $x$ forward, $y$ right, $z$ down.
 Positive elevator is trailing edge down.
@@ -137,7 +137,21 @@ C_{l\delta_a} &= \frac{2a_w\tau_a}{Sb}\int_{0.70}^{0.95}c\,y\,dy, \quad \tau_a =
 $$
 
 These methods give first estimates and have not been checked against flight-test data.
-Stall, buffet and the transonic drag rise are not modelled.
+Buffet and the transonic drag rise are not modelled.
+
+### Flaps, landing gear and stall
+
+Each setting runs from 0 to 1. The values are typical ones, not those of a particular type:
+
+| Setting | Lift | Drag $\Delta C_D$ | Moment $\Delta C_m$ |
+| --- | --- | --- | --- |
+| Flaps | $\Delta C_L = 1.1$ | 0.045 | −0.06 |
+| Landing gear | none | 0.018 | none |
+| Spoilers | halved | 0.05 | none |
+
+The lift coefficient grows in proportion to the incidence up to 0.2 below its largest value, 1.5 plus the
+part of the flaps. From there it bends smoothly towards that value, and the lift that is lost adds
+drag. The lift does not fall again beyond the stall, there is no hysteresis, and a wing does not drop.
 
 ## 4.5 Trim
 
@@ -153,6 +167,8 @@ $$
 converges quickly, because each quantity depends only weakly on the next. The condition is refused if
 $C_L \ge 1.3$ or if the thrust exceeds what the engines give,
 $T_\text{max} = T_0(\rho/\rho_0)^{0.8}$.
+
+With flaps the lift limit rises by their part.
 
 ## 4.6 Linear model
 
@@ -182,3 +198,19 @@ conventional aircraft shows five modes, which the program recognises from their 
 | Spiral | lateral, slow real pole | bank angle drifts back, or slowly away |
 
 If the poles do not fit this pattern they are listed as *other*.
+
+## 4.8 On the ground
+
+The ground is flat at altitude zero. Each of the three struts is a spring with a damper. With the
+compression $d$ of a strut:
+
+$$
+F_n = \max\left(0,\ k d + c\dot d\right)
+$$
+
+$k$ lets the struts sink in by 0.25 m under the weight, of which 7 % rests on the nose wheel. The tyres
+add a rolling friction of 1.5 % of $F_n$, up to 35 % on the main wheels when braking, and a side force
+that opposes sliding. The nose wheel turns with the rudder.
+
+Gear length and position follow from the size of the fuselage and the engines, not from published data.
+A touchdown at more than 5 m/s, or a contact of the fuselage, a wing tip or an engine, ends the flight.

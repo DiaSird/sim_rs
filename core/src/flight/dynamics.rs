@@ -1,5 +1,7 @@
-use super::{AeroModel, atmosphere};
+use super::gear::Gear;
+use super::{AeroModel, Configuration, atmosphere};
 use crate::aircraft::AircraftSpec;
+use crate::geometry::Deflection;
 
 pub const GRAVITY: f64 = 9.80665;
 
@@ -82,6 +84,9 @@ impl State {
     }
 }
 
+/// Trailing edge angle of fully extended flaps in radians.
+const FLAP_ANGLE: f64 = 35.0_f64.to_radians();
+
 /// Surface deflections in radians and total thrust in newtons.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Controls {
@@ -89,6 +94,19 @@ pub struct Controls {
     pub aileron: f64,
     pub rudder: f64,
     pub thrust: f64,
+    pub configuration: Configuration,
+}
+
+impl Controls {
+    /// Angles of the surfaces for the shape of the aircraft.
+    pub fn deflection(&self) -> Deflection {
+        Deflection {
+            elevator: self.elevator,
+            aileron: self.aileron,
+            rudder: self.rudder,
+            flaps: FLAP_ANGLE * self.configuration.flaps,
+        }
+    }
 }
 
 /// A steady, level flight condition.
@@ -105,6 +123,7 @@ pub struct Airframe {
     pub mass: f64,
     /// Moments of inertia about the body x, y and z axes, in kg·m².
     pub inertia: [f64; 3],
+    pub gear: Gear,
     /// Sea-level static thrust in newtons.
     max_thrust: f64,
 }
@@ -122,6 +141,7 @@ impl Airframe {
         ]
         .map(|radius| mass * radius * radius);
         Self {
+            gear: Gear::new(spec, &aero, mass),
             aero,
             mass,
             inertia,
@@ -150,15 +170,16 @@ impl Airframe {
             aileron,
             rudder,
             thrust,
+            configuration,
         } = *controls;
 
         let lift = sum([
-            (1.0, d.lift_0),
+            (1.0, d.lift_0 + configuration.lift()),
             (d.lift_alpha, alpha),
             (d.lift_q, q_hat),
             (d.lift_elevator, elevator),
         ]);
-        let drag = (d.drag_lift2 * lift).mul_add(lift, d.drag_0);
+        let (lift, drag) = configuration.lift_and_drag(lift, &d);
         let side = sum([
             (d.side_beta, beta),
             (d.side_r, r_hat),
@@ -172,7 +193,7 @@ impl Airframe {
             (d.roll_rudder, rudder),
         ]);
         let pitch = sum([
-            (1.0, d.pitch_0),
+            (1.0, d.pitch_0 + configuration.moment()),
             (d.pitch_alpha, alpha),
             (d.pitch_q, q_hat),
             (d.pitch_elevator, elevator),
@@ -196,17 +217,20 @@ impl Airframe {
         );
         let ay = (GRAVITY * ct).mul_add(sp, force(side));
         let az = (GRAVITY * ct).mul_add(cp, -force(lift.mul_add(ca, drag * sa)));
+        let ground = self.gear.load(state, controls);
+        let [gx, gy, gz] = ground.force.map(|f| f / self.mass);
+        let [gl, gm, gn] = ground.moment;
         let [ix, iy, iz] = self.inertia;
         let forward = v.mul_add(sp, w * cp);
         let right = v.mul_add(cp, -w * sp);
         let level = u.mul_add(ct, forward * st);
         State([
-            r.mul_add(v, -q * w) + ax,
-            p.mul_add(w, -r * u) + ay,
-            q.mul_add(u, -p * v) + az,
-            pressure_area.mul_add(span * roll, (iy - iz) * q * r) / ix,
-            pressure_area.mul_add(chord * pitch, (iz - ix) * r * p) / iy,
-            pressure_area.mul_add(span * yaw, (ix - iy) * p * q) / iz,
+            r.mul_add(v, -q * w) + ax + gx,
+            p.mul_add(w, -r * u) + ay + gy,
+            q.mul_add(u, -p * v) + az + gz,
+            pressure_area.mul_add(span * roll, (iy - iz).mul_add(q * r, gl)) / ix,
+            pressure_area.mul_add(chord * pitch, (iz - ix).mul_add(r * p, gm)) / iy,
+            pressure_area.mul_add(span * yaw, (ix - iy).mul_add(p * q, gn)) / iz,
             q.mul_add(sp, r * cp).mul_add(st / ct, p),
             q.mul_add(cp, -r * sp),
             q.mul_add(sp, r * cp) / ct,
@@ -216,11 +240,53 @@ impl Airframe {
         ])
     }
 
-    /// Finds the angle of attack, elevator and thrust for steady level flight.
+    /// Upward force without gravity over the weight, as an accelerometer shows it.
+    pub fn load_factor(&self, state: &State, controls: &Controls) -> f64 {
+        let [u, v, _, p, q, ..] = state.0;
+        let rate = self.derivative(state, controls).0[at::W];
+        let gravity = GRAVITY * state.pitch().cos() * state.roll().cos();
+        (gravity - (rate - q.mul_add(u, -p * v))) / GRAVITY
+    }
+
+    /// Change of the elevator that keeps the aircraft pitching at `rate`.
+    pub fn elevator_for_rate(&self, state: &State, rate: f64) -> f64 {
+        let air = atmosphere(state.altitude());
+        let speed = state.airspeed().max(30.0);
+        let d = self.aero.derivatives(speed / air.sound_speed);
+        // Turning the flight path takes lift, and lift takes incidence.
+        let pressure_area = 0.5 * air.density * speed * speed * self.aero.wing_area;
+        let alpha = self.mass * speed * rate / (pressure_area * d.lift_alpha);
+        let damping = d.pitch_q * rate * self.aero.chord / (2.0 * speed);
+        (-d.pitch_alpha.mul_add(alpha, damping) / d.pitch_elevator).clamp(-0.2, 0.2)
+    }
+
+    /// Aileron that balances the damping of a steady roll at `rate`.
+    pub fn aileron_for_rate(&self, state: &State, rate: f64) -> f64 {
+        let air = atmosphere(state.altitude());
+        let speed = state.airspeed().max(30.0);
+        let d = self.aero.derivatives(speed / air.sound_speed);
+        -d.roll_p * rate * self.aero.span / (2.0 * speed * d.roll_aileron)
+    }
+
+    /// Speed at sea level at which the wing just carries the weight, in m/s.
+    pub fn stall_speed(&self, flaps: f64) -> f64 {
+        let shape = Configuration {
+            flaps,
+            ..Configuration::default()
+        };
+        let area = 0.5 * 1.225 * self.aero.wing_area * shape.max_lift();
+        (self.mass * GRAVITY / area).sqrt()
+    }
+
+    /// Finds the angle of attack, elevator and thrust for steady level flight without flaps.
     ///
-    /// Returns `None` if the engines are too weak or the wing would have to work beyond a lift
-    /// coefficient of 1.3.
+    /// Returns `None` if the engines are too weak or the wing would come close to its stall.
     pub fn trim(&self, altitude: f64, mach: f64) -> Option<Trim> {
+        self.trim_with(altitude, mach, Configuration::default())
+    }
+
+    /// Like [`Airframe::trim`], with flaps and landing gear as given.
+    pub fn trim_with(&self, altitude: f64, mach: f64, shape: Configuration) -> Option<Trim> {
         let air = atmosphere(altitude);
         let speed = mach * air.sound_speed;
         let d = self.aero.derivatives(mach);
@@ -230,11 +296,15 @@ impl Airframe {
         let mut lift = 0.0;
         for _ in 0..100 {
             lift = thrust.mul_add(-alpha.sin(), weight) / pressure_area;
-            alpha = d.lift_elevator.mul_add(-elevator, lift - d.lift_0) / d.lift_alpha;
-            elevator = -d.pitch_alpha.mul_add(alpha, d.pitch_0) / d.pitch_elevator;
-            thrust = pressure_area * (d.drag_lift2 * lift).mul_add(lift, d.drag_0) / alpha.cos();
+            alpha = d
+                .lift_elevator
+                .mul_add(-elevator, lift - d.lift_0 - shape.lift())
+                / d.lift_alpha;
+            elevator = -d.pitch_alpha.mul_add(alpha, d.pitch_0 + shape.moment()) / d.pitch_elevator;
+            thrust = pressure_area * shape.lift_and_drag(lift, &d).1 / alpha.cos();
         }
-        let possible = lift < 1.3 && thrust <= self.max_thrust(altitude) && alpha.is_finite();
+        let possible =
+            lift < shape.linear_limit() && thrust <= self.max_thrust(altitude) && alpha.is_finite();
         possible.then(|| {
             let mut x = [0.0; 12];
             x[at::U] = speed * alpha.cos();
@@ -246,6 +316,7 @@ impl Airframe {
                 controls: Controls {
                     elevator,
                     thrust,
+                    configuration: shape,
                     ..Controls::default()
                 },
             }

@@ -4,6 +4,7 @@ pub mod cabin;
 pub mod diagram;
 pub mod engine;
 pub mod field;
+pub mod grid;
 pub mod mesh;
 #[cfg(test)]
 mod tests;
@@ -48,10 +49,12 @@ pub enum Layer {
     Interior,
     /// Slices, blended over the rest.
     Slice,
+    /// Pairs of points, drawn as thin lines over the surfaces they lie on.
+    Lines,
 }
 
 impl Layer {
-    const ALL: [Self; 3] = [Self::Body, Self::Interior, Self::Slice];
+    pub const ALL: [Self; 4] = [Self::Body, Self::Interior, Self::Slice, Self::Lines];
 }
 
 struct Target {
@@ -72,18 +75,21 @@ pub struct SceneRenderer {
     queue: wgpu::Queue,
     solid: wgpu::RenderPipeline,
     blended: wgpu::RenderPipeline,
+    lines: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     target: Option<Target>,
-    layers: [Option<Buffers>; 3],
+    layers: [Option<Buffers>; 4],
 }
 
 fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
-    blend: bool,
+    layer: Layer,
 ) -> wgpu::RenderPipeline {
+    let blend = matches!(layer, Layer::Slice | Layer::Lines);
+    let lines = layer == Layer::Lines;
     let vertex = wgpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
@@ -99,11 +105,18 @@ fn pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vertex"),
+            entry_point: Some(if lines { "line_vertex" } else { "vertex" }),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(vertex), Some(color)],
         },
-        primitive: wgpu::PrimitiveState::default(),
+        primitive: wgpu::PrimitiveState {
+            topology: if lines {
+                wgpu::PrimitiveTopology::LineList
+            } else {
+                wgpu::PrimitiveTopology::TriangleList
+            },
+            ..Default::default()
+        },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH,
             depth_write_enabled: Some(!blend),
@@ -166,14 +179,15 @@ impl SceneRenderer {
             }],
         });
         Self {
-            solid: pipeline(device, &shader, &layout, false),
-            blended: pipeline(device, &shader, &layout, true),
+            solid: pipeline(device, &shader, &layout, Layer::Body),
+            blended: pipeline(device, &shader, &layout, Layer::Slice),
+            lines: pipeline(device, &shader, &layout, Layer::Lines),
             device: device.clone(),
             queue: queue.clone(),
             uniform,
             bind_group,
             target: None,
-            layers: [const { None }; 3],
+            layers: [const { None }; 4],
         }
     }
 
@@ -273,10 +287,10 @@ impl SceneRenderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             for layer in Layer::ALL {
                 if let Some(b) = &self.layers[layer as usize] {
-                    pass.set_pipeline(if layer == Layer::Slice {
-                        &self.blended
-                    } else {
-                        &self.solid
+                    pass.set_pipeline(match layer {
+                        Layer::Body | Layer::Interior => &self.solid,
+                        Layer::Slice => &self.blended,
+                        Layer::Lines => &self.lines,
                     });
                     pass.set_vertex_buffer(0, b.vertices.slice(..));
                     pass.set_vertex_buffer(1, b.colors.slice(..));

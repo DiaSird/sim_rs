@@ -9,6 +9,7 @@ mod view;
 
 use crate::flight::FlightPage;
 use crate::i18n::{Language, Translator};
+use crate::pilot::PilotPage;
 use crate::style;
 use crate::theory::TheoryPage;
 use eframe::egui;
@@ -16,7 +17,7 @@ use sim_core::aircraft::{AircraftSpec, Catalog};
 use sim_core::geometry::{SurfaceModel, build_surface};
 use sim_core::sim::{Command, SimConfig, SimHandle, Snapshot, Status};
 use sim_core::structure::{Request, StressResult, StructureHandle};
-use state::{UiState, ViewMode};
+use state::UiState;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use view::View;
@@ -35,6 +36,7 @@ fn current(snapshot: Option<Arc<Snapshot>>, config_id: u64) -> Option<Arc<Snapsh
 enum Page {
     Flow,
     Flight,
+    Pilot,
     Theory,
 }
 
@@ -57,6 +59,9 @@ struct Asked {
 pub struct App {
     page: Page,
     flight: FlightPage,
+    pilot: PilotPage,
+    /// Page whose computations are running.
+    computing: Page,
     theory: TheoryPage,
     catalog: Catalog,
     craft: Option<Craft>,
@@ -94,6 +99,8 @@ impl App {
         let mut app = Self {
             page: Page::Flow,
             flight: FlightPage::new(gpu.clone()),
+            pilot: PilotPage::new(Some(gpu.clone())),
+            computing: Page::Flow,
             theory: TheoryPage::new(gpu.clone()),
             catalog: Catalog::load(extra.is_dir().then_some(extra)),
             craft: None,
@@ -138,6 +145,7 @@ impl App {
             method: self.state.method,
             domain: self.state.domain,
             cells: self.state.quality.target_cells(),
+            extent: self.state.quality.extent(),
             flow: self.state.flow,
         };
         self.sim.send(Command::Configure {
@@ -190,7 +198,7 @@ impl App {
         let (Some(craft), Some(s)) = (&self.craft, snapshot) else {
             return;
         };
-        if self.state.mode != ViewMode::Stress || self.waiting || s.exposed.is_empty() {
+        if !self.state.shows_structure() || self.waiting || s.exposed.is_empty() {
             return;
         }
         let mut loads = self.state.loads;
@@ -258,6 +266,11 @@ impl eframe::App for App {
                     self.flight.show(ui, &self.translator, &craft.spec);
                 }
             }
+            Page::Pilot => {
+                if let Some(craft) = &self.craft {
+                    self.pilot.show(ui, &self.translator, &craft.spec);
+                }
+            }
             Page::Theory => {
                 let state = &self.state;
                 if let Some(craft) = &self.craft {
@@ -278,6 +291,9 @@ impl eframe::App for App {
                 self.closing = Some(std::time::Instant::now());
             }
         }
+        if self.computing != self.page {
+            self.change_page();
+        }
         self.apply_changes(&old);
         // Leave time for the last picture to be written.
         if let Some(since) = self.closing {
@@ -290,6 +306,17 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Only one flow is computed at a time, because each would slow the other down.
+    fn change_page(&mut self) {
+        let from = std::mem::replace(&mut self.computing, self.page);
+        if self.page == Page::Pilot {
+            self.state.running = false;
+            self.pilot.resume();
+        } else if from == Page::Pilot {
+            self.pilot.pause();
+        }
+    }
+
     fn flow_page(&mut self, ui: &mut egui::Ui, snapshot: Option<&Arc<Snapshot>>) {
         egui::Panel::bottom("status")
             .frame(style::glass())
@@ -330,6 +357,9 @@ mod tests {
             status: Status::Paused,
             model: None,
             exposed: Arc::default(),
+            walls: Arc::default(),
+            spacing: 0.0,
+            dims: [0; 3],
             surface: SurfaceState::default(),
             slice: None,
             step: 0,

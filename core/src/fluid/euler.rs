@@ -6,7 +6,7 @@ use super::{
     Boundary, Cons, Field, FlowConfig, FluidSolver, Freestream, Prim, Scheme, SimError, StepInfo,
     TimeStep, farfield,
 };
-use crate::embed::{Embedding, flag};
+use crate::embed::{Embedding, WallMotion, flag};
 use crate::grid::{Grid, NG};
 use glam::Vec3;
 use rayon::prelude::*;
@@ -25,6 +25,8 @@ pub fn estimate_bytes(cells: usize) -> usize {
 pub struct Euler<S: Scheme> {
     grid: Arc<Grid>,
     embed: Arc<Embedding>,
+    /// One entry per wall of `embed`.
+    walls: Vec<WallMotion>,
     cfg: FlowConfig,
     u: Field,
     start: Field,
@@ -72,6 +74,7 @@ impl<S: Scheme> Euler<S> {
             time: 0.0,
             fluid_cells: grid.cells() - solid,
             scheme: PhantomData,
+            walls: embed.still(),
             grid,
             embed,
             cfg,
@@ -220,16 +223,17 @@ impl<S: Scheme> Euler<S> {
             u: &self.u,
             robust,
         };
+        let walls = &self.walls;
         blocks(&mut self.rate, plane, nz).enumerate().for_each_init(
             Buffers::default,
             |buf, (b, mut out)| {
                 let first = b * BLOCK;
                 let layers = first..(first + BLOCK).min(nz);
                 ctx.block::<S>(layers.clone(), &mut out, buf);
-                for w in &ctx.embed.walls[ctx.embed.slab[layers.start]..ctx.embed.slab[layers.end]]
-                {
+                let range = ctx.embed.slab[layers.start]..ctx.embed.slab[layers.end];
+                for (w, motion) in ctx.embed.walls[range.clone()].iter().zip(&walls[range]) {
                     let at = w.cell as usize - (first + NG) * plane;
-                    let rate = ctx.wall_rate(w);
+                    let rate = ctx.wall_rate(w, motion);
                     for (array, r) in out.iter_mut().zip(rate) {
                         array[at] += r;
                     }
@@ -300,6 +304,27 @@ impl<S: Scheme> FluidSolver for Euler<S> {
 
     fn set_freestream(&mut self, fs: Freestream) {
         self.cfg.freestream = fs;
+    }
+
+    fn steer(&mut self, fs: Freestream, walls: Vec<WallMotion>) {
+        let change =
+            fs.mach * fs.direction() - self.cfg.freestream.mach * self.cfg.freestream.direction();
+        self.cfg.freestream = fs;
+        if walls.len() == self.embed.walls.len() {
+            self.walls = walls;
+        }
+        // Seen from the aircraft, all the air changes its velocity at once.
+        let [rho, x, y, z, energy] = &mut self.u.0;
+        let momentum = (x, y, z).into_par_iter();
+        (rho, momentum, energy)
+            .into_par_iter()
+            .with_min_len(1 << 14)
+            .for_each(|(rho, (x, y, z), energy)| {
+                let old = Vec3::new(*x, *y, *z);
+                let new = old + *rho * change;
+                *energy += (new.length_squared() - old.length_squared()) / (2.0 * *rho);
+                (*x, *y, *z) = new.into();
+            });
     }
 
     fn grid(&self) -> &Grid {

@@ -20,8 +20,10 @@ flowchart LR
   D --> S[Structure]
   D --> C[Flight dynamics and control]
   D --> E[Engine cycle]
+  C -- "speed, angles, rotation, control surfaces (when flown by hand)" --> F
   F -- pressure --> S
   F -- skin temperature --> K[Cabin air]
 ```
 
-All links are one-way. Flight dynamics uses its own estimated coefficients, not the computed flow.
+All links are one-way. Flight dynamics uses its own estimated coefficients, not the computed
+flow, so the pressure and stress seen while flying by hand do not act back on the motion.

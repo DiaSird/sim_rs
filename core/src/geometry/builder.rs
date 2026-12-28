@@ -72,7 +72,7 @@ fn build_fuselage(f: &Fuselage) -> TriMesh {
 
 /// Builds one side of a lifting surface. Dihedral of 90 degrees gives a vertical tail.
 pub fn build_wing(s: &LiftingSurface, part: Part) -> TriMesh {
-    build_hinged(s, part, None).0
+    build_hinged(s, part, &[]).0
 }
 
 /// A control surface that covers part of the span behind its hinge line.
@@ -86,9 +86,11 @@ struct Hinge {
 
 /// Chord fraction of every hinge line.
 const HINGE: f64 = 0.72;
+/// Span fractions covered by the flaps.
+const FLAP_SPAN: (f64, f64) = (0.12, 0.68);
 
 /// A lifting surface and, for each vertex, whether it belongs to the control surface.
-fn build_hinged(s: &LiftingSurface, part: Part, hinge: Option<Hinge>) -> (TriMesh, Vec<bool>) {
+fn build_hinged(s: &LiftingSurface, part: Part, hinges: &[Hinge]) -> (TriMesh, Vec<bool>) {
     const CHORDWISE: usize = 32;
     const SPANWISE: usize = 40;
     let mut etas: Vec<f64> = (0..=SPANWISE).map(|i| i as f64 / SPANWISE as f64).collect();
@@ -104,8 +106,9 @@ fn build_hinged(s: &LiftingSurface, part: Part, hinge: Option<Hinge>) -> (TriMes
             airfoil(s.thickness_ratio(eta), s.camber.value, CHORDWISE)
                 .into_iter()
                 .map(|(x, z)| {
-                    let turned = hinge
-                        .filter(|h| x > HINGE && (h.span.0..=h.span.1).contains(&eta))
+                    let turned = hinges
+                        .iter()
+                        .find(|h| x > HINGE && (h.span.0..=h.span.1).contains(&eta))
                         .map(|h| {
                             let (sin, cos) = h.angle.sin_cos();
                             let dx = x - HINGE;
@@ -130,35 +133,42 @@ fn build_hinged(s: &LiftingSurface, part: Part, hinge: Option<Hinge>) -> (TriMes
 /// Marks the vertices of a part that belong to a control surface.
 pub type Moved = Vec<bool>;
 
-/// Wings and tails with deflected control surfaces, for display. The flow uses the plain shape.
+/// Angles of the control surfaces in radians, with the signs of the flight model.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Deflection {
+    pub elevator: f64,
+    pub aileron: f64,
+    pub rudder: f64,
+    /// Positive lowers the trailing edge.
+    pub flaps: f64,
+}
+
+/// Wings and tails with deflected control surfaces.
 ///
-/// The parts keep the order of [`build_surface`], without the fuselage and the nacelles. Angles
-/// are in radians: elevator, aileron and rudder, with the signs of the flight model.
-pub fn build_controlled(
-    spec: &AircraftSpec,
-    [elevator, aileron, rudder]: [f64; 3],
-) -> Vec<(TriMesh, Moved)> {
+/// The parts keep the order of [`build_surface`], without the fuselage and the nacelles, and
+/// their triangles keep their numbers.
+pub fn build_controlled(spec: &AircraftSpec, d: &Deflection) -> Vec<(TriMesh, Moved)> {
     let whole = |angle| {
-        Some(Hinge {
+        [Hinge {
             span: (0.05, 0.95),
             angle,
-        })
+        }]
     };
-    let outer = |angle| {
-        Some(Hinge {
-            span: AILERON_SPAN,
-            angle,
-        })
+    let wing = |aileron| {
+        let hinges = [(AILERON_SPAN, aileron), (FLAP_SPAN, d.flaps)];
+        let hinges = hinges.map(|(span, angle)| Hinge { span, angle });
+        build_hinged(&spec.wing, Part::Wing, &hinges)
     };
+    let tail = || build_hinged(&spec.htail, Part::HTail, &whole(d.elevator));
     let left = |(mesh, moved): (TriMesh, Moved)| (mesh.mirrored(), moved);
     vec![
         // A positive aileron lowers the right wing, so its trailing edge goes up.
-        build_hinged(&spec.wing, Part::Wing, outer(-aileron)),
-        left(build_hinged(&spec.wing, Part::Wing, outer(aileron))),
-        build_hinged(&spec.htail, Part::HTail, whole(elevator)),
-        left(build_hinged(&spec.htail, Part::HTail, whole(elevator))),
+        wing(-d.aileron),
+        left(wing(d.aileron)),
+        tail(),
+        left(tail()),
         // A positive rudder turns the nose to the left, so its trailing edge goes left.
-        build_hinged(&spec.vtail, Part::VTail, whole(-rudder)),
+        build_hinged(&spec.vtail, Part::VTail, &whole(-d.rudder)),
     ]
 }
 

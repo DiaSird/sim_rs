@@ -1,4 +1,7 @@
-use super::{Airframe, Channel, Controls, LinearModel, State, TransferFunction, Trim, atmosphere};
+use super::{
+    Airframe, Channel, Configuration, Controls, LinearModel, State, TransferFunction, Trim,
+    atmosphere,
+};
 use std::f64::consts::{PI, TAU};
 
 /// Time constant of the surface actuators in seconds.
@@ -17,6 +20,32 @@ pub struct Targets {
     /// Radians clockwise from north.
     pub heading: f64,
     pub mach: f64,
+}
+
+/// How the autopilot moves the nose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Vertical {
+    /// Hold this climb rate in m/s.
+    Climb(f64),
+    /// Hold this pitch attitude in radians.
+    Pitch(f64),
+}
+
+/// How the autopilot sets the engines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Power {
+    /// Hold this airspeed in m/s.
+    Speed(f64),
+    /// Share of the available thrust.
+    Fixed(f64),
+}
+
+/// Attitude and power that the inner loops should hold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Guidance {
+    pub vertical: Vertical,
+    pub bank: f64,
+    pub power: Power,
 }
 
 /// Feedback gains designed from the linear model.
@@ -125,28 +154,73 @@ impl Autopilot {
     }
 
     /// Redesigns the gains for new flight conditions without disturbing the integrators.
-    pub fn reschedule(&mut self, plane: &Airframe, state: &State) {
-        if let Some(trim) = plane.trim(state.altitude(), state.mach()) {
+    pub fn reschedule(&mut self, plane: &Airframe, state: &State, shape: Configuration) {
+        let shape = Configuration {
+            spoilers: 0.0,
+            brakes: 0.0,
+            ..shape
+        };
+        if let Some(trim) = plane.trim_with(state.altitude(), state.mach(), shape) {
             self.gains = Gains::design(&LinearModel::new(plane, &trim));
             self.trim = trim;
         }
     }
 
-    /// Commands for the actuators and engines.
+    /// Bank that turns towards a heading, as in a coordinated turn.
+    pub fn bank_towards(x: &State, heading: f64) -> f64 {
+        let error = (heading - x.heading() + PI).rem_euclid(TAU) - PI;
+        (0.08 * error * x.airspeed() / super::dynamics::GRAVITY)
+            .atan()
+            .clamp(-MAX_BANK, MAX_BANK)
+    }
+
+    /// Elevator that holds the trimmed attitude without any feedback.
+    pub const fn neutral_elevator(&self) -> f64 {
+        self.trim.controls.elevator
+    }
+
+    /// Forgets what the integrators have learned, as on the ground.
+    pub fn restart(&mut self, x: &State) {
+        self.pitch_bias = x.pitch();
+        self.elevator_bias = self.trim.controls.elevator;
+        self.thrust_bias = self.trim.controls.thrust;
+        self.slow_yaw_rate = 0.0;
+    }
+
+    /// Commands for the actuators and engines that lead to the targets.
     pub fn command(&mut self, plane: &Airframe, x: &State, to: &Targets, dt: f64) -> Controls {
+        // An altitude error asks for a climb rate, and a heading error for bank.
+        let climb = (0.08 * (to.altitude - x.altitude())).clamp(-MAX_CLIMB, MAX_CLIMB);
+        let guidance = Guidance {
+            vertical: Vertical::Climb(climb),
+            bank: Self::bank_towards(x, to.heading),
+            power: Power::Speed(to.mach * atmosphere(x.altitude()).sound_speed),
+        };
+        self.fly(plane, x, &guidance, dt)
+    }
+
+    /// Commands for the actuators and engines that hold an attitude and the power.
+    pub fn fly(&mut self, plane: &Airframe, x: &State, to: &Guidance, dt: f64) -> Controls {
         let g = &self.gains;
-        let speed = x.airspeed();
+        let speed = x.airspeed().max(1.0);
         let [p, q, r] = x.rates();
 
-        // Altitude error asks for a climb rate, whose error asks for pitch attitude.
-        let climb = (0.08 * (to.altitude - x.altitude())).clamp(-MAX_CLIMB, MAX_CLIMB);
-        let path_error = (climb - x.climb_rate()) / speed;
-        self.pitch_bias = (0.15 * path_error)
-            .mul_add(dt, self.pitch_bias)
-            .clamp(-0.25, 0.35);
-        let pitch = 0.6_f64
-            .mul_add(path_error, self.pitch_bias)
-            .clamp(-0.25, 0.35);
+        let pitch = match to.vertical {
+            // The error of the flight path asks for pitch attitude.
+            Vertical::Climb(climb) => {
+                let path_error = (climb - x.climb_rate()) / speed;
+                self.pitch_bias = (0.15 * path_error)
+                    .mul_add(dt, self.pitch_bias)
+                    .clamp(-0.25, 0.35);
+                0.6_f64.mul_add(path_error, self.pitch_bias)
+            }
+            Vertical::Pitch(pitch) => {
+                // Ready to take over the present attitude.
+                self.pitch_bias = x.pitch();
+                pitch
+            }
+        }
+        .clamp(-0.25, 0.35);
         let pitch_error = pitch - x.pitch();
         self.elevator_bias = (g.pitch_integral * pitch_error)
             .mul_add(dt, self.elevator_bias)
@@ -158,23 +232,30 @@ impl Autopilot {
             g.pitch.mul_add(pitch_error, self.elevator_bias),
         );
 
-        // Heading error asks for bank, as in a coordinated turn.
-        let heading_error = (to.heading - x.heading() + PI).rem_euclid(TAU) - PI;
-        let bank = (0.08 * heading_error * speed / super::dynamics::GRAVITY)
-            .atan()
-            .clamp(-MAX_BANK, MAX_BANK);
-        let aileron = g.roll.mul_add(bank - x.roll(), -g.roll_rate * p);
+        let aileron = g.roll.mul_add(to.bank - x.roll(), -g.roll_rate * p);
 
         self.slow_yaw_rate += (r - self.slow_yaw_rate) * dt / WASHOUT;
         let rudder = g.yaw_rate * (r - self.slow_yaw_rate);
 
+        let limit = plane.max_thrust(x.altitude());
+        let wanted_speed = match to.power {
+            Power::Speed(v) => v,
+            Power::Fixed(share) => {
+                let thrust = share * limit;
+                self.thrust_bias = thrust;
+                return Controls {
+                    elevator,
+                    aileron,
+                    rudder,
+                    thrust,
+                    ..Controls::default()
+                };
+            }
+        };
         // Speed error asks for acceleration; climbing costs thrust as well.
-        let speed_error = to
-            .mach
-            .mul_add(atmosphere(x.altitude()).sound_speed, -speed);
+        let speed_error = wanted_speed - speed;
         let push = (0.1 * speed_error).clamp(-MAX_ACCELERATION, MAX_ACCELERATION)
             + super::dynamics::GRAVITY * x.climb_rate() / speed;
-        let limit = plane.max_thrust(x.altitude());
         let wanted = plane.mass.mul_add(push, self.thrust_bias);
         let thrust = wanted.clamp(0.03 * limit, limit);
         // Stop integrating at the limits, or the target speed would be overshot.
@@ -186,6 +267,7 @@ impl Autopilot {
             aileron,
             rudder,
             thrust,
+            ..Controls::default()
         }
     }
 }

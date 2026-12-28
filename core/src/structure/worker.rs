@@ -34,7 +34,7 @@ pub struct Request {
     pub loads: LoadChoice,
 }
 
-/// Skin of the structure ready for display. Spars and ribs are left out.
+/// The structure ready for display.
 #[derive(Clone, Debug)]
 pub struct StressField {
     pub triangles: Vec<[u32; 3]>,
@@ -44,6 +44,11 @@ pub struct StressField {
     pub displacement: Vec<Vec3>,
     /// Von Mises stress in MPa per triangle.
     pub stress: Vec<f32>,
+    /// Shell elements of the spars and ribs behind the skin, and their stress in MPa.
+    pub inner: Vec<[u32; 3]>,
+    pub inner_stress: Vec<f32>,
+    /// Beam elements: frames, floor beams and joints.
+    pub beams: Vec<[u32; 2]>,
     /// Largest stress over the strength of the material.
     pub utilisation: f32,
     /// Lift over weight.
@@ -170,6 +175,9 @@ fn analyse(airframe: &Airframe, request: &Request) -> StressField {
             .map(|u| Vec3::new(u[0] as f32, u[1] as f32, u[2] as f32))
             .collect(),
         stress: Vec::new(),
+        inner: Vec::new(),
+        inner_stress: Vec::new(),
+        beams: mesh.model.beams.iter().map(|b| b.nodes).collect(),
         utilisation: 0.0,
         load_factor: load_factor as f32,
         deflection: 0.0,
@@ -178,7 +186,10 @@ fn analyse(airframe: &Airframe, request: &Request) -> StressField {
     for ((shell, role), stress) in mesh.model.shells.iter().zip(&mesh.roles).zip(all) {
         let mpa = stress / 1e6;
         field.utilisation = field.utilisation.max((mpa / strength(role.part)) as f32);
-        if !role.internal {
+        if role.internal {
+            field.inner.push(shell.nodes);
+            field.inner_stress.push(mpa as f32);
+        } else {
             field.triangles.push(shell.nodes);
             field.parts.push(role.part as u16);
             field.stress.push(mpa as f32);
@@ -247,6 +258,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         };
         assert_eq!(field.triangles.len(), field.stress.len());
+        assert_eq!(field.inner.len(), field.inner_stress.len());
+        assert!(field.inner.len() > 1000 && field.beams.len() > 1000);
         assert!(
             (40e3..60e3).contains(&field.cabin_pressure),
             "{}",

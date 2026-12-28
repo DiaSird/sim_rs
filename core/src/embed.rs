@@ -1,6 +1,6 @@
 //! Finds where grid lines cross the body and records a wall for each fluid side.
 
-use crate::geometry::{SurfaceModel, TriMesh};
+use crate::geometry::{Moved, SurfaceModel, TriMesh};
 use crate::grid::{Grid, NG};
 use glam::Vec3;
 use rayon::prelude::*;
@@ -31,6 +31,14 @@ pub struct WallSide {
     pub point: Vec3,
     /// The cell is a gap between two surfaces that face each other.
     pub gap: bool,
+}
+
+/// How the wall of a [`WallSide`] stands and moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WallMotion {
+    pub normal: Vec3,
+    /// Speed of the wall along its normal, relative to the sound speed of the free stream.
+    pub speed: f32,
 }
 
 pub struct Embedding {
@@ -98,6 +106,43 @@ impl Embedding {
             })
             .collect();
         out
+    }
+}
+
+impl Embedding {
+    /// The walls of a body at rest.
+    pub fn still(&self) -> Vec<WallMotion> {
+        let still = |w: &WallSide| WallMotion {
+            normal: w.normal,
+            speed: 0.0,
+        };
+        self.walls.iter().map(still).collect()
+    }
+
+    /// The walls with deflected control surfaces, while the body turns at `rates` about `center`.
+    ///
+    /// The cells keep their walls and only the direction of the surface changes. `controlled`
+    /// belongs to the parts after the first, in the order of the surface model.
+    pub fn moving(
+        &self,
+        controlled: &[(TriMesh, Moved)],
+        rates: Vec3,
+        center: Vec3,
+    ) -> Vec<WallMotion> {
+        let turned = |w: &WallSide| {
+            let (mesh, moved) = controlled.get((w.part as usize).checked_sub(1)?)?;
+            let corners = mesh.triangles[w.tri as usize];
+            let all = corners.iter().all(|&v| moved[v as usize]);
+            all.then(|| mesh.normal(w.tri as usize))
+        };
+        self.walls
+            .par_iter()
+            .map(|w| {
+                let normal = turned(w).unwrap_or(w.normal);
+                let speed = rates.cross(w.point - center).dot(normal);
+                WallMotion { normal, speed }
+            })
+            .collect()
     }
 }
 

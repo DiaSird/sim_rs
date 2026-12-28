@@ -1,9 +1,10 @@
 //! 3D pictures of the flight: its path, the aircraft with its controls, and a transfer function.
 
-mod scenes;
+pub mod scenes;
 
 use crate::app::layers::paint_look;
 use crate::camera::OrbitCamera;
+use crate::chase::{self, Extras};
 use crate::colormap::color;
 use crate::flight::analysis::mode_key;
 use crate::i18n::Translator;
@@ -18,7 +19,8 @@ use eframe::egui_wgpu::RenderState;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use scenes::{GAIN, Path, Plane, Relief, aircraft_mesh, path, small_aircraft, turned};
 use sim_core::aircraft::AircraftSpec;
-use sim_core::flight::{Mode, Sample, TransferFunction};
+use sim_core::flight::{ControlMode, FlightSim, Mode, Sample, TransferFunction};
+use sim_core::geometry::Deflection;
 use std::collections::VecDeque;
 use std::f32::consts::FRAC_PI_2;
 
@@ -27,6 +29,7 @@ const DEFLECTION: f64 = 3.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Show {
+    Chase,
     Path,
     Aircraft,
     Transfer,
@@ -51,7 +54,7 @@ pub struct FlightView {
 }
 
 /// Writes a label on a dark ground.
-fn label(painter: &egui::Painter, at: Pos2, align: Align2, text: &str) {
+pub fn label(painter: &egui::Painter, at: Pos2, align: Align2, text: &str) {
     let color = Color32::from_rgb(222, 229, 240);
     let font = FontId::proportional(12.0);
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
@@ -63,8 +66,8 @@ fn label(painter: &egui::Painter, at: Pos2, align: Align2, text: &str) {
 impl FlightView {
     pub fn new(gpu: RenderState) -> Self {
         Self {
-            show: Show::Path,
-            shown: Show::Path,
+            show: Show::Chase,
+            shown: Show::Chase,
             view: Viewport::new(gpu),
             plane: None,
             path: None,
@@ -82,12 +85,14 @@ impl FlightView {
         tr: &Translator,
         spec: &AircraftSpec,
         history: &VecDeque<Sample>,
-        now: &Sample,
+        sim: &FlightSim,
         gain: Option<Gain<'_>>,
         height: f32,
     ) {
+        let now = &sim.sample();
         ui.horizontal(|ui| {
             for (show, key) in [
+                (Show::Chase, "view.chase"),
                 (Show::Path, "view.path"),
                 (Show::Aircraft, "view.aircraft"),
                 (Show::Transfer, "view.transfer"),
@@ -100,7 +105,7 @@ impl FlightView {
             self.shown = self.show;
             self.view.reset();
             (self.path, self.relief) = (None, None);
-            for layer in [Layer::Body, Layer::Interior, Layer::Slice] {
+            for layer in Layer::ALL {
                 self.view.set(layer, &Mesh::default());
             }
         }
@@ -109,6 +114,7 @@ impl FlightView {
             self.path = None;
         }
         match self.show {
+            Show::Chase => self.chase(ui, tr, spec, sim, height),
             Show::Path => self.path(ui, tr, history, now, height),
             Show::Aircraft => self.aircraft(ui, tr, spec, now, height),
             Show::Transfer => {
@@ -170,6 +176,32 @@ impl FlightView {
         color_strip(&painter, shown.rect, tr.t("view.path_color"), ends, color);
     }
 
+    fn chase(
+        &mut self,
+        ui: &mut egui::Ui,
+        tr: &Translator,
+        spec: &AircraftSpec,
+        sim: &FlightSim,
+        height: f32,
+    ) {
+        let Some(plane) = &self.plane else { return };
+        let now = sim.sample();
+        let extras = Extras {
+            slice: Mesh::default(),
+            lines: Mesh::default(),
+            destination: match &sim.mode {
+                ControlMode::Mission(m) => Some(m.plan.distance),
+                _ => None,
+            },
+        };
+        let body = aircraft_mesh(plane, spec, &now.controls.deflection());
+        let view = &mut self.view;
+        let shown = chase::show(view, ui, spec, &sim.plane, body, &now, extras, height);
+        if let Some(shown) = shown {
+            instruments(&ui.painter_at(shown.rect), tr, shown.rect, &now);
+        }
+    }
+
     fn aircraft(
         &mut self,
         ui: &mut egui::Ui,
@@ -179,10 +211,15 @@ impl FlightView {
         height: f32,
     ) {
         let Some(plane) = &self.plane else { return };
-        let c = &now.controls;
-        let deflection = [c.elevator, c.aileron, c.rudder].map(|d| d * DEFLECTION);
+        let actual = now.controls.deflection();
+        let deflection = Deflection {
+            elevator: DEFLECTION * actual.elevator,
+            aileron: DEFLECTION * actual.aileron,
+            rudder: DEFLECTION * actual.rudder,
+            ..actual
+        };
         self.view
-            .set(Layer::Body, &aircraft_mesh(plane, spec, deflection));
+            .set(Layer::Body, &aircraft_mesh(plane, spec, &deflection));
         // The camera stays behind the aircraft, so the compass turns instead.
         let length = plane.model.length;
         let middle = Vec3::X * 0.45 * length;
@@ -299,6 +336,25 @@ impl FlightView {
         label(&painter, below, Align2::LEFT_TOP, tr.t("view.gain_hint"));
         let ends = <[f32; 2]>::from(GAIN).map(|g| format!("{g:.0}"));
         color_strip(&painter, shown.rect, tr.t("view.gain"), ends, color);
+    }
+}
+
+/// Writes speed, height and load over the picture.
+pub fn instruments(painter: &egui::Painter, tr: &Translator, rect: egui::Rect, now: &Sample) {
+    let s = &now.state;
+    let one = |v: f64| format!("{v:.1}");
+    let rows = [
+        ("hud.speed", format!("{:.0}", s.airspeed())),
+        ("hud.altitude", format!("{:.0}", s.altitude())),
+        ("hud.climb", one(s.climb_rate())),
+        ("hud.heading", format!("{:.0}", s.heading().to_degrees())),
+        ("hud.load", format!("{:.2}", now.load_factor)),
+        ("hud.alpha", one(s.alpha().to_degrees())),
+    ];
+    for (i, (key, value)) in rows.into_iter().enumerate() {
+        let at = rect.min + vec2(10.0, (i as f32).mul_add(23.0, 8.0));
+        let text = tr.fill(key, &[("value", value)]);
+        label(painter, at, Align2::LEFT_TOP, &text);
     }
 }
 

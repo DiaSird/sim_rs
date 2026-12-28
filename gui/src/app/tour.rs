@@ -3,11 +3,13 @@
 //! Started with `sim_gui --tour DIR`. Parts are opened with simulated clicks, so the tour also
 //! checks that the views can be reached.
 
-use super::state::{Focus, ViewMode};
+use super::state::{Focus, MeshChoice, ViewMode};
 use super::{App, Page};
 use crate::flight_view::Show;
 use crate::i18n::{Language, Translator};
+use crate::pilot::Shown;
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Vec2};
+use sim_core::flight::Phase;
 use sim_core::sim::{Method, Quantity};
 use sim_core::theory::Case;
 use std::path::{Path, PathBuf};
@@ -21,17 +23,24 @@ const CLICK: [u32; 3] = [6, 8, 10];
 const PATIENCE: u64 = 400;
 const FLOW_STEPS: u64 = 1500;
 
-const STEPS: [&str; 14] = [
+const STEPS: [&str; 21] = [
     "overview",
+    "elements",
+    "fdm_grid",
     "pressure",
     "speed",
     "temperature",
+    "fvm_grid",
     "stress",
     "cabin",
     "engine",
     "flight",
     "attitude",
     "transfer",
+    "takeoff",
+    "landing",
+    "pilot",
+    "pilot_stress",
     "theory",
     "theory_structure",
     "theory_difference",
@@ -93,7 +102,36 @@ impl Tour {
         self.click = None;
         let state = &mut app.state;
         match self.steps[self.step] {
+            "elements" => {
+                state.mesh.elements = true;
+                state.mesh.inner = true;
+            }
+            "fdm_grid" => {
+                state.method = Method::Fdm;
+                state.running = true;
+                state.mode = ViewMode::Pressure;
+                state.mesh = MeshChoice {
+                    flow: true,
+                    ..MeshChoice::default()
+                };
+                state.slice.axis = 1;
+                state.slice.position = 0.0;
+            }
+            "fvm_grid" => {
+                state.method = Method::Fvm;
+                state.running = true;
+                state.mode = ViewMode::Pressure;
+                state.mesh = MeshChoice {
+                    flow: true,
+                    steps: true,
+                    ..MeshChoice::default()
+                };
+                state.slice.axis = 1;
+                state.slice.position = 0.0;
+            }
             "pressure" => {
+                app.view.camera = None;
+                state.mesh = MeshChoice::default();
                 state.method = Method::Fvm;
                 state.running = true;
                 state.mode = ViewMode::Pressure;
@@ -109,6 +147,8 @@ impl Tour {
                 state.slice.position = 0.0;
             }
             "stress" => {
+                app.view.camera = None;
+                state.mesh = MeshChoice::default();
                 state.running = false;
                 state.mode = ViewMode::Stress;
             }
@@ -134,6 +174,18 @@ impl Tour {
                     view.show = show;
                 }
             }
+            "takeoff" | "landing" => {
+                app.page = Page::Flight;
+                if let Some(view) = &mut app.flight.view {
+                    view.show = Show::Chase;
+                }
+            }
+            "pilot" => app.page = Page::Pilot,
+            "pilot_stress" => {
+                app.page = Page::Pilot;
+                app.pilot.look.shown = Shown::Stress;
+                app.pilot.look.mesh = true;
+            }
             "theory" => {
                 app.page = Page::Theory;
                 app.theory.run_all();
@@ -153,6 +205,17 @@ impl Tour {
         }
     }
 
+    /// Looks from the side at the grid near the nose.
+    fn close_up(app: &mut App) {
+        if let (Some(camera), Some(craft)) = (&mut app.view.camera, &app.craft) {
+            let length = craft.surface.length;
+            camera.target = glam::Vec3::new(0.12 * length, 0.0, 0.0);
+            camera.distance = 0.55 * length;
+            camera.yaw = -1.45;
+            camera.pitch = 0.12;
+        }
+    }
+
     fn ready(&self, app: &App) -> bool {
         let snapshot = super::current(app.sim.latest(), app.config_id);
         let slice = |quantity| {
@@ -163,6 +226,12 @@ impl Tour {
             "pressure" => {
                 slice(Quantity::Pressure) && snapshot.as_ref().is_some_and(|s| s.step >= FLOW_STEPS)
             }
+            "elements" => app.stress().is_some_and(|s| s.outcome.is_ok()),
+            "fdm_grid" | "fvm_grid" => {
+                slice(Quantity::Pressure) && snapshot.as_ref().is_some_and(|s| s.step >= 400)
+            }
+            "pilot" => app.pilot.computed().is_some_and(|t| t >= 2.0),
+            "pilot_stress" => app.pilot.computed().is_some_and(|t| t >= 5.0),
             "speed" => slice(Quantity::Speed),
             "temperature" => slice(Quantity::Temperature),
             "stress" => {
@@ -194,8 +263,24 @@ impl Tour {
         if name == "engine" && self.frame == CLICK[0] - 2 {
             self.click = app.craft.as_ref().and_then(|c| app.view.place_of(c, false));
         }
-        if name == "flight" && self.frame == 2 {
-            app.flight.start_demo();
+        if let Some(craft) = app.craft.as_ref().filter(|_| self.frame == 2) {
+            match name {
+                "flight" => app.flight.start_demo(&craft.spec),
+                "takeoff" => app.flight.skip_to(&craft.spec, Phase::Climb, 3.0),
+                "landing" => app.flight.skip_to(&craft.spec, Phase::Flare, 0.0),
+                _ => {}
+            }
+        }
+        // The stick stays in the middle until there is a level flight to compare with.
+        if app.pilot.computed().is_some() {
+            match name {
+                "pilot" => app.pilot.hold(Some([0.4, 0.8, 0.0])),
+                "pilot_stress" => app.pilot.hold(Some([1.0, 0.0, 0.0])),
+                _ => {}
+            }
+        }
+        if name.ends_with("_grid") && self.frame == 2 {
+            Self::close_up(app);
         }
         self.frame += 1;
         let late = self.since.elapsed().as_secs() > PATIENCE;

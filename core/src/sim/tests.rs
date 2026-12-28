@@ -10,6 +10,7 @@ fn config(aircraft: usize) -> SimConfig {
         method: Method::Fdm,
         domain: Domain::Full,
         cells: CELLS,
+        extent: Extent::FAR,
         flow: Freestream {
             mach: 0.5,
             alpha_deg: 2.0,
@@ -206,4 +207,105 @@ fn half_domain_matches_the_whole_aircraft() {
     assert!((right - left).abs() < 0.01, "{right} {left}");
     let slice = half.slice.as_ref().unwrap();
     assert_eq!(slice.values.len(), slice.u.len() * slice.v.len());
+    assert_eq!(half.walls.len() % 2, 0);
+}
+
+#[test]
+fn slice_describes_its_cells() {
+    for domain in [Domain::Full, Domain::Half] {
+        let sim = SimHandle::spawn(|| {});
+        sim.send(Command::SetSlice(SliceRequest {
+            axis: 0,
+            position: 15.0,
+            quantity: Quantity::Pressure,
+        }));
+        let config = SimConfig {
+            cells: 300_000,
+            domain,
+            ..config(0)
+        };
+        sim.send(configure(1, config));
+        let s = wait(&sim, "the slice", |s| s.slice.is_some());
+        let slice = s.slice.as_ref().unwrap();
+        for (centers, faces) in [(&slice.u, &slice.u_faces), (&slice.v, &slice.v_faces)] {
+            assert_eq!(faces.len(), centers.len() + 1);
+            for (c, f) in centers.iter().zip(faces.windows(2)) {
+                assert!(f[0] < *c && *c < f[1], "{f:?} {c}");
+            }
+        }
+        assert_eq!(slice.cells.len(), slice.values.len());
+        let solid = |i: usize| slice.cells[i] & mark::SOLID != 0;
+        let mut walls = 0;
+        for (i, value) in slice.values.iter().enumerate() {
+            assert_eq!(solid(i), value.is_nan());
+            if (i + 1) % slice.u.len() != 0 && solid(i) != solid(i + 1) {
+                walls += 1;
+                assert!(slice.cells[i] & mark::WALL_U != 0, "{domain:?}");
+            }
+        }
+        assert!(walls > 0);
+        assert!(s.walls.len() > 200 && s.spacing > 0.1);
+        assert_eq!(s.dims.iter().product::<usize>(), s.cells);
+    }
+}
+
+/// Moments about the centre of gravity from the pressure, along the geometry axes.
+fn moments(s: &Snapshot, center: Vec3) -> Vec3 {
+    let model = s.model.as_ref().unwrap();
+    let mut sum = Vec3::ZERO;
+    for (p, mesh) in model.parts.iter().enumerate() {
+        for t in (0..mesh.triangles.len()).filter(|&t| s.exposed[p][t]) {
+            let force = -s.surface.cp[p][t] * mesh.area_vector(t);
+            sum += (mesh.centroid(t) - center).cross(force);
+        }
+    }
+    sum
+}
+
+#[test]
+fn flow_answers_controls_like_the_flight_model() {
+    use crate::flight::{AeroModel, Controls, FlightSim, State};
+    let c = SimConfig {
+        method: Method::Fvm,
+        cells: 120_000,
+        extent: Extent::NEAR,
+        ..config(0)
+    };
+    let center = Vec3::X * AeroModel::new(&c.aircraft).center_x as f32;
+    let start = FlightSim::new(&c.aircraft, 6000.0, 0.6).unwrap().sample();
+    let respond = |change: &dyn Fn(&mut State, &mut Controls)| {
+        let sim = SimHandle::spawn(|| {});
+        sim.send(configure(1, c.clone()));
+        sim.send(Command::Run(true));
+        sim.send(Command::Steer(Maneuver::new(&start.state, &start.controls)));
+        wait(&sim, "a settled flow", |s| s.step >= 250);
+        let (mut state, mut controls) = (start.state, start.controls);
+        change(&mut state, &mut controls);
+        sim.send(Command::Steer(Maneuver::new(&state, &controls)));
+        let s = wait(&sim, "the answer", |s| s.step >= 400);
+        assert_eq!(s.status, Status::Running);
+        (moments(&s, center), s.forces.cl)
+    };
+    let (level, lift) = respond(&|_, _| {});
+    // Geometry axes: a roll to the right is negative about x, nose up is positive about y
+    // and a yaw to the right is negative about z.
+    let (m, _) = respond(&|_, c| c.aileron += 0.15);
+    println!("aileron {}", m - level);
+    assert!(m.x < level.x - 1.0);
+    let (m, _) = respond(&|_, c| c.elevator += 0.15);
+    println!("elevator {}", m - level);
+    assert!(m.y < level.y - 1.0);
+    let (m, _) = respond(&|_, c| c.rudder += 0.15);
+    println!("rudder {}", m - level);
+    assert!(m.z > level.z + 1.0);
+    // Slipping to the right turns the nose to the right. Rolling to the right is damped.
+    let (m, _) = respond(&|x, _| x.0[1] += 15.0);
+    println!("sideslip {}", m - level);
+    assert!(m.z < level.z - 1.0);
+    let (m, _) = respond(&|x, _| x.0[3] += 0.3);
+    println!("roll rate {}", m - level);
+    assert!(m.x > level.x + 1.0);
+    let (_, more) = respond(&|x, _| x.0[2] += 8.0);
+    println!("lift {lift} {more}");
+    assert!(more > lift + 0.1);
 }

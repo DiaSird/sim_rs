@@ -1,6 +1,7 @@
 //! Settings, errors and interfaces shared by the flow solvers.
 
 use super::{Cons, Freestream, Prim, Real};
+use crate::embed::WallMotion;
 use crate::grid::Grid;
 use glam::Vec3;
 
@@ -125,6 +126,8 @@ pub trait Scheme: Send + Sync + 'static {
 pub trait FluidSolver: Send + Sync {
     fn step(&mut self) -> Result<StepInfo, SimError>;
     fn set_freestream(&mut self, fs: Freestream);
+    /// Follows a manoeuvre of the aircraft: a new free stream, and walls that turn and move.
+    fn steer(&mut self, fs: Freestream, walls: Vec<WallMotion>);
     fn grid(&self) -> &Grid;
     fn prim(&self, cell: usize) -> Prim<f32>;
     /// Memory held for the flow, the embedding flags included.

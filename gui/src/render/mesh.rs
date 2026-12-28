@@ -62,6 +62,24 @@ impl Mesh {
         }
     }
 
+    /// One line. Lines and triangles must not share a mesh.
+    pub fn line(&mut self, ends: [Vec3; 2], color: Rgba, style: u32) {
+        for p in ends {
+            self.vertices.push(Vertex {
+                position: p.into(),
+                normal: [0.0, 0.0, 1.0],
+                style: style | self::style::UNLIT,
+            });
+            self.colors.push(color);
+        }
+    }
+
+    /// Appends another mesh of the same kind.
+    pub fn extend(&mut self, other: &Self) {
+        self.vertices.extend_from_slice(&other.vertices);
+        self.colors.extend_from_slice(&other.colors);
+    }
+
     /// Flat quad with corners in order around it.
     pub fn quad(&mut self, [a, b, c, d]: [Vec3; 4], colors: [Rgba; 4], style: u32) {
         let n = (c - a).cross(d - b).normalize_or_zero();
@@ -149,11 +167,18 @@ impl SmoothBody {
 
     /// Colors corners by the mean of the triangle values around them.
     pub fn shade(&mut self, values: &[Vec<f32>], color: impl Fn(f32) -> Rgba) {
+        if let Some(colors) = self.colors(values, color) {
+            self.mesh.colors = colors;
+        }
+    }
+
+    /// Color of every corner, if there is a value for every triangle.
+    pub fn colors(&self, values: &[Vec<f32>], color: impl Fn(f32) -> Rgba) -> Option<Vec<Rgba>> {
         let flat: Vec<f32> = values.iter().flatten().copied().collect();
         if flat.len() * 3 != self.mesh.vertices.len() {
-            return;
+            return None;
         }
-        self.mesh.colors = self
+        let colors = self
             .start
             .windows(2)
             .map(|w| {
@@ -162,6 +187,7 @@ impl SmoothBody {
                 color(sum / faces.len() as f32)
             })
             .collect();
+        Some(colors)
     }
 }
 

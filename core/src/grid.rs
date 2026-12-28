@@ -4,9 +4,28 @@ use glam::Vec3;
 
 /// Ghost layers on every side.
 pub const NG: usize = 2;
-const STRETCH: f32 = 1.15;
-/// Distance from the body to the outer boundary, in body lengths.
-const FARFIELD: f32 = 5.0;
+
+/// How far the grid reaches and how quickly its cells grow outside the body.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Extent {
+    /// Distance from the body to the outer boundary, in body lengths.
+    pub reach: f32,
+    /// Width of a cell relative to its inner neighbour.
+    pub growth: f32,
+}
+
+impl Extent {
+    /// Keeps the outer boundary out of the result.
+    pub const FAR: Self = Self {
+        reach: 5.0,
+        growth: 1.15,
+    };
+    /// Spends the cells on the body, for flows that have to answer quickly.
+    pub const NEAR: Self = Self {
+        reach: 1.5,
+        growth: 1.3,
+    };
+}
 
 #[derive(Clone, Debug)]
 pub struct Axis {
@@ -69,18 +88,18 @@ impl Axis {
         i.saturating_sub(1).min(self.n() - 1)
     }
 
-    fn stretched(min: f32, max: f32, h: f32, reach: f32) -> Self {
+    fn stretched(min: f32, max: f32, h: f32, reach: f32, growth: f32) -> Self {
         let n = ((max - min) / h).ceil().max(4.0) as usize;
         let start = (n as f32).mul_add(-h, min + max) / 2.0;
         let outer = |origin: f32, sign: f32| {
             // The widths form a geometric series, which gives the number of cells directly.
             let count = (reach / h)
-                .mul_add((STRETCH - 1.0) / STRETCH, 1.0)
-                .log(STRETCH);
+                .mul_add((growth - 1.0) / growth, 1.0)
+                .log(growth);
             let mut x = 0.0;
             (1..=count.ceil() as i32)
                 .map(|i| {
-                    x = h.mul_add(STRETCH.powi(i), x);
+                    x = h.mul_add(growth.powi(i), x);
                     sign.mul_add(x, origin)
                 })
                 .collect::<Vec<_>>()
@@ -103,13 +122,24 @@ pub struct Grid {
 impl Grid {
     /// Grid around the box `min..max` with at most `target_cells` cells.
     pub fn around(min: Vec3, max: Vec3, length: f32, target_cells: usize) -> Self {
+        Self::with_extent(min, max, length, target_cells, Extent::FAR)
+    }
+
+    /// Like [`Grid::around`], with a chosen outer boundary.
+    pub fn with_extent(
+        min: Vec3,
+        max: Vec3,
+        length: f32,
+        target_cells: usize,
+        extent: Extent,
+    ) -> Self {
         let build = |h: f32| {
             let pad = 2.0 * h;
-            let reach = FARFIELD * length;
+            let reach = extent.reach * length;
             Self {
-                x: Axis::stretched(min.x - pad, max.x + pad, h, reach),
-                y: Axis::stretched(min.y - pad, max.y + pad, h, reach),
-                z: Axis::stretched(min.z - pad, max.z + pad, h, reach),
+                x: Axis::stretched(min.x - pad, max.x + pad, h, reach, extent.growth),
+                y: Axis::stretched(min.y - pad, max.y + pad, h, reach, extent.growth),
+                z: Axis::stretched(min.z - pad, max.z + pad, h, reach, extent.growth),
             }
         };
         // `hi` always satisfies the limit; bisect in log space.

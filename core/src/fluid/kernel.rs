@@ -1,7 +1,7 @@
 //! Evaluates the rate of change of the flow, one block of layers at a time.
 
 use super::{Cons, Field, Prim, Real, Scheme, Stencil};
-use crate::embed::{Embedding, WallSide, flag};
+use crate::embed::{Embedding, WallMotion, WallSide, flag};
 use crate::grid::{Grid, NG};
 use glam::Vec3;
 use wide::f32x8;
@@ -172,8 +172,9 @@ impl Context<'_> {
     ///
     /// The wall takes the pressure of the cell and lets gas slide along the true surface. Along
     /// an oblique one it therefore crosses the stair-stepped faces, in through some and out
-    /// through others.
-    pub fn wall_rate(&self, w: &WallSide) -> Cons<f32> {
+    /// through others. A deflected control surface keeps its steps and only turns the direction
+    /// in which the gas slides.
+    pub fn wall_rate(&self, w: &WallSide, motion: &WallMotion) -> Cons<f32> {
         let axis = w.axis as usize;
         let cell = w.cell as usize;
         let mut wall: Prim<f32> = self.u.prim(cell);
@@ -183,7 +184,7 @@ impl Context<'_> {
             // balance and would feed itself. Close the steps there.
             [0.0; 3]
         } else {
-            (velocity - velocity.dot(w.normal) * w.normal).into()
+            (velocity - (velocity.dot(motion.normal) - motion.speed) * motion.normal).into()
         };
         let index = cell / self.grid.stride()[axis]
             % [

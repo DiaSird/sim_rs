@@ -13,6 +13,69 @@ const ZERO_LIFT_DRAG: f64 = 0.020;
 const OSWALD: f64 = 0.80;
 /// Moment coefficient of the cambered wing about its aerodynamic centre.
 const WING_MOMENT: f64 = -0.05;
+/// Largest lift coefficient of the clean wing, and what full flaps add to it.
+const LIFT_MAX: f64 = 1.5;
+const FLAP_LIFT: f64 = 1.1;
+/// The lift stops growing in proportion to the incidence this far below its largest value.
+const STALL_ROUNDING: f64 = 0.2;
+const FLAP_DRAG: f64 = 0.045;
+const FLAP_MOMENT: f64 = -0.06;
+const GEAR_DRAG: f64 = 0.018;
+const SPOILER_DRAG: f64 = 0.05;
+/// Share of the lift that raised spoilers destroy.
+const SPOILER_LOSS: f64 = 0.5;
+
+/// Settings that change the shape of the aircraft, each from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Configuration {
+    pub flaps: f64,
+    /// 1 when the landing gear is down.
+    pub gear: f64,
+    pub spoilers: f64,
+    pub brakes: f64,
+}
+
+impl Configuration {
+    /// Lift added at the same incidence.
+    pub fn lift(&self) -> f64 {
+        FLAP_LIFT * self.flaps
+    }
+
+    /// Pitching moment coefficient added.
+    pub fn moment(&self) -> f64 {
+        FLAP_MOMENT * self.flaps
+    }
+
+    /// Lift coefficient up to which the lift is proportional to the incidence.
+    pub fn linear_limit(&self) -> f64 {
+        LIFT_MAX - STALL_ROUNDING + self.lift()
+    }
+
+    pub fn max_lift(&self) -> f64 {
+        LIFT_MAX + self.lift()
+    }
+
+    /// Lift that remains of `linear` and the drag, both as coefficients.
+    pub fn lift_and_drag(&self, linear: f64, d: &Derivatives) -> (f64, f64) {
+        let beyond = linear.abs() - self.linear_limit();
+        let (lift, separated) = if beyond > 0.0 {
+            let rounded = STALL_ROUNDING * (beyond / STALL_ROUNDING).tanh();
+            let lift = self.linear_limit() + rounded;
+            (lift.copysign(linear), beyond - rounded)
+        } else {
+            (linear, 0.0)
+        };
+        let shape = self.flaps.mul_add(
+            FLAP_DRAG,
+            self.gear.mul_add(GEAR_DRAG, self.spoilers * SPOILER_DRAG),
+        );
+        let drag = 0.4_f64.mul_add(
+            separated,
+            (d.drag_lift2 * lift).mul_add(lift, d.drag_0) + shape,
+        );
+        (lift * self.spoilers.mul_add(-SPOILER_LOSS, 1.0), drag)
+    }
+}
 
 /// Planform quantities of a wing or tail, both sides together unless noted.
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +111,7 @@ impl Planform {
         let tan_quarter_sweep = s.sweep_deg.value.to_radians().tan();
         let quarter_root = s.root_chord.value.mul_add(0.25, s.root_x.value);
         let (root, tip) = (s.chord(from), s.tip_chord.value);
+
         Self {
             area,
             aspect: span * span / area,
@@ -112,6 +176,8 @@ pub struct AeroModel {
     pub span: f64,
     pub chord: f64,
     pub length: f64,
+    /// Centre of gravity behind the nose.
+    pub center_x: f64,
     wing: Planform,
     htail: Planform,
     fin: Planform,
@@ -152,11 +218,13 @@ impl AeroModel {
             })
             .sum::<f64>()
             * w.semi_span.value.powi(2);
+
         Self {
             wing_area: wing.area,
             span,
             chord: wing.mean_chord,
             length,
+            center_x: cg,
             htail_arm: htail.center_x - cg,
             fin_arm: fin.center_x - cg,
             fin_height: spec.vtail.semi_span.value * buried.mul_add(0.6, 0.4),
@@ -178,9 +246,11 @@ impl AeroModel {
         let wing = self.wing.lift_slope(mach, self.wing.aspect);
         let tail =
             TAIL_EFFICIENCY * self.htail.lift_slope(mach, self.htail.aspect) * self.htail.area / s;
+
         // The fuselage and tailplane act as end plates for the fin.
         let fin =
             TAIL_EFFICIENCY * self.fin.lift_slope(mach, 1.55 * self.fin.aspect) * self.fin.area / s;
+
         let downwash = 2.0 * wing / (PI * self.wing.aspect);
         let arm = self.htail_arm / c;
         let (fin_x, fin_z) = (self.fin_arm / b, self.fin_height / b);
@@ -189,6 +259,7 @@ impl AeroModel {
         let beta_shape = 2.0_f64.mul_add(taper, 1.0) / (6.0 * (1.0 + taper));
         let rate_shape = 3.0_f64.mul_add(taper, 1.0) / (1.0 + taper);
         let roll_aileron = 2.0 * wing * AILERON_EFFECT * self.aileron_moment / (s * b);
+
         Derivatives {
             lift_0,
             lift_alpha: tail.mul_add(1.0 - downwash, wing),

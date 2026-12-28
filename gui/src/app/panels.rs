@@ -29,6 +29,7 @@ impl App {
                 .map_or("", |a| a.name.as_str());
             ui.selectable_value(page, Page::Flow, tr.t("page.flow"));
             ui.selectable_value(page, Page::Flight, tr.t("page.flight"));
+            ui.selectable_value(page, Page::Pilot, tr.t("page.pilot"));
             ui.selectable_value(page, Page::Theory, tr.t("page.theory"));
             ui.separator();
             ui.label(tr.t("label.aircraft"));
@@ -196,8 +197,14 @@ impl App {
         match self.state.focus {
             Focus::Aircraft if self.state.mode == ViewMode::Stress => {
                 self.stress_panel(ui, snapshot);
+                ui.separator();
+                self.mesh_panel(ui, snapshot.map(|s| &**s));
             }
-            Focus::Aircraft => self.slice_panel(ui),
+            Focus::Aircraft => {
+                self.slice_panel(ui);
+                ui.separator();
+                self.mesh_panel(ui, snapshot.map(|s| &**s));
+            }
             Focus::Cabin(_) => self.cabin_panel(ui, snapshot),
             Focus::Engine(_) => self.engine_panel(ui),
         }
@@ -284,12 +291,16 @@ impl App {
             craft,
             ..
         } = self;
-        if state.mode == ViewMode::Paint {
+        let painted = state.mode == ViewMode::Paint;
+        if painted {
             ui.label(tr.t("hint.paint"));
-            return;
+            if !state.mesh.flow {
+                return;
+            }
+        } else {
+            ui.checkbox(&mut state.show_slice, tr.t("label.show_slice"));
         }
-        ui.checkbox(&mut state.show_slice, tr.t("label.show_slice"));
-        ui.add_enabled_ui(state.show_slice, |ui| {
+        ui.add_enabled_ui(state.show_slice || state.mesh.flow, |ui| {
             ui.label(tr.t("label.slice_axis"));
             for (axis, key) in ["axis.x", "axis.y", "axis.z"].into_iter().enumerate() {
                 if ui.radio(state.slice.axis == axis, tr.t(key)).clicked() {
@@ -317,6 +328,54 @@ impl App {
                 );
             }
         });
+    }
+
+    /// Choice of the computation grids, with their sizes.
+    fn mesh_panel(&mut self, ui: &mut egui::Ui, snapshot: Option<&Snapshot>) {
+        let stress = self.stress().and_then(|r| r.outcome.ok());
+        let Self {
+            translator: tr,
+            state,
+            ..
+        } = self;
+        ui.strong(tr.t("mesh.title"));
+        if state.mode != ViewMode::Stress {
+            ui.checkbox(&mut state.mesh.flow, tr.t("mesh.flow"));
+            ui.checkbox(&mut state.mesh.steps, tr.t("mesh.steps"));
+            if let Some(s) = snapshot.filter(|s| state.mesh.flow && s.cells > 0) {
+                let key = match state.method {
+                    Method::Fvm => "mesh.volumes",
+                    Method::Fdm => "mesh.points",
+                };
+                ui.label(RichText::new(tr.t(key)).small().weak());
+                let [x, y, z] = s.dims.map(|n| n.to_string());
+                let spacing = format!("{:.2}", s.spacing);
+                let values = [("x", x), ("y", y), ("z", z), ("spacing", spacing)];
+                ui.label(RichText::new(tr.fill("mesh.flow_size", &values)).small());
+            }
+        }
+        if matches!(state.mode, ViewMode::Paint | ViewMode::Stress) {
+            ui.checkbox(&mut state.mesh.elements, tr.t("mesh.elements"));
+            ui.checkbox(&mut state.mesh.inner, tr.t("mesh.inner"));
+            let shown = state.mesh.elements || state.mesh.inner;
+            match stress.filter(|_| shown) {
+                Some(f) => {
+                    let values = [
+                        ("shells", (f.triangles.len() + f.inner.len()).to_string()),
+                        ("beams", f.beams.len().to_string()),
+                        ("nodes", f.nodes.len().to_string()),
+                    ];
+                    ui.label(RichText::new(tr.fill("mesh.element_count", &values)).small());
+                }
+                None if shown => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(tr.t("status.computing"));
+                    });
+                }
+                None => {}
+            }
+        }
     }
 
     pub(super) fn status_bar(&self, ui: &mut egui::Ui, snapshot: Option<&Snapshot>) {

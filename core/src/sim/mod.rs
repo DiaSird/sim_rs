@@ -1,5 +1,6 @@
 //! Runs a simulation on its own thread and publishes snapshots for display.
 
+mod maneuver;
 mod worker;
 
 #[cfg(test)]
@@ -8,6 +9,9 @@ mod tests;
 use crate::aircraft::AircraftSpec;
 use crate::fluid::{Forces, Freestream, SimError, SurfaceState};
 use crate::geometry::SurfaceModel;
+use crate::grid::Extent;
+use glam::Vec3;
+pub use maneuver::Maneuver;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -22,6 +26,8 @@ pub enum Method {
 pub enum Quality {
     Interactive,
     High,
+    /// Few cells close to the aircraft, for a flow that follows a flight in real time.
+    Live,
 }
 
 impl Quality {
@@ -29,6 +35,14 @@ impl Quality {
         match self {
             Self::Interactive => 1_500_000,
             Self::High => 20_000_000,
+            Self::Live => 400_000,
+        }
+    }
+
+    pub const fn extent(self) -> Extent {
+        match self {
+            Self::Interactive | Self::High => Extent::FAR,
+            Self::Live => Extent::NEAR,
         }
     }
 }
@@ -50,6 +64,7 @@ pub struct SimConfig {
     pub domain: Domain,
     /// Cells of the full domain.
     pub cells: usize,
+    pub extent: Extent,
     pub flow: Freestream,
 }
 
@@ -91,6 +106,8 @@ pub enum Command {
     },
     /// Changes the flow without restarting.
     SetFlow(Freestream),
+    /// Follows a flying aircraft. Meant to be sent often, so it does not publish a snapshot.
+    Steer(Maneuver),
     SetSlice(SliceRequest),
     Run(bool),
     /// Restarts from a uniform flow.
@@ -107,6 +124,16 @@ pub enum Status {
     Failed(SimError),
 }
 
+/// Bits of [`Slice::cells`].
+pub mod mark {
+    /// The cell centre lies inside the body.
+    pub const SOLID: u8 = 1;
+    /// The surface runs between this cell and the next one along u.
+    pub const WALL_U: u8 = 2;
+    /// The surface runs between this cell and the next one along v.
+    pub const WALL_V: u8 = 4;
+}
+
 /// Values on a plane through the grid. `values[iv * u.len() + iu]` belongs to `(u, v)`.
 #[derive(Clone, Debug)]
 pub struct Slice {
@@ -115,8 +142,13 @@ pub struct Slice {
     pub quantity: Quantity,
     pub u: Vec<f32>,
     pub v: Vec<f32>,
+    /// Cell borders along both directions, one more than there are cells.
+    pub u_faces: Vec<f32>,
+    pub v_faces: Vec<f32>,
     /// NaN inside the body.
     pub values: Vec<f32>,
+    /// Marks of every cell, in the order of `values`.
+    pub cells: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -126,6 +158,12 @@ pub struct Snapshot {
     pub model: Option<Arc<SurfaceModel>>,
     /// Triangles of the model that touch the flow.
     pub exposed: Arc<Vec<Vec<bool>>>,
+    /// Cell faces that act as walls. They form the stepped body that the solver sees.
+    pub walls: Arc<Vec<[Vec3; 4]>>,
+    /// Width of the smallest cells in m.
+    pub spacing: f32,
+    /// Cells along each axis.
+    pub dims: [usize; 3],
     pub surface: SurfaceState,
     pub slice: Option<Slice>,
     pub step: u64,

@@ -10,7 +10,7 @@ use crate::colormap::rgba;
 use crate::i18n::Translator;
 use crate::render::mesh::{Mesh, SmoothBody, style};
 use crate::render::viewport::Canvas;
-use crate::render::{Layer, Look, cabin, field, light};
+use crate::render::{Layer, Look, cabin, field, grid, light};
 use eframe::egui::{self, Color32, Sense};
 use eframe::egui_wgpu;
 use glam::{Mat4, Vec2, Vec3, Vec4};
@@ -18,7 +18,7 @@ use sim_core::detail::{CabinField, CabinHandle};
 use sim_core::flight::atmosphere;
 use sim_core::geometry::Part;
 use sim_core::sim::Snapshot;
-use sim_core::structure::StressResult;
+use sim_core::structure::{StressField, StressResult};
 use std::sync::Arc;
 
 /// Identifies what the layers currently hold.
@@ -31,12 +31,27 @@ struct Shown {
     cabin: usize,
 }
 
+/// Identifies the lines that are shown. They change less often than the colors.
+#[derive(PartialEq)]
+struct ShownLines {
+    craft: u64,
+    state: UiState,
+    /// Configuration and place of the flow grid.
+    grid: (u64, usize, u32),
+    stress: usize,
+}
+
+const EDGE: [u8; 4] = [14, 22, 36, 150];
+/// Edges of a skin through which the inner structure can be seen.
+const FAINT: [u8; 4] = [170, 190, 220, 60];
+
 pub struct View {
-    camera: Option<OrbitCamera>,
+    pub(super) camera: Option<OrbitCamera>,
     /// Focus and aircraft the camera was set up for.
     framed: Option<(u64, Focus)>,
     canvas: Canvas,
     shown: Option<Shown>,
+    lines: Option<ShownLines>,
     body: Option<(u64, SmoothBody)>,
     /// Free area between the panels, from the previous frame.
     central: Option<egui::Rect>,
@@ -56,6 +71,7 @@ impl View {
             framed: None,
             canvas: Canvas::new(gpu),
             shown: None,
+            lines: None,
             body: None,
             central: None,
             full: egui::Rect::NOTHING,
@@ -218,6 +234,7 @@ impl View {
             stress: address(field),
             cabin: address(cabin.as_ref()),
         };
+        self.upload_lines(craft, state, snapshot, field);
         if self.shown.as_ref() == Some(&shown) {
             return;
         }
@@ -227,7 +244,27 @@ impl View {
             Focus::Engine(side) => part == if side > 0.0 { 6 } else { 7 },
         };
         let clipped = state.focus != Focus::Aircraft;
-        if state.mode == ViewMode::Stress {
+        let walls = snapshot.map(|s| &s.walls).filter(|w| !w.is_empty());
+        let whole = state.focus == Focus::Aircraft;
+        if state.mode == ViewMode::Paint && state.shows_structure() && whole {
+            // The model without loads, in the paint of its parts.
+            let mesh = field.filter(|_| !state.mesh.inner).map(|f| {
+                let paint =
+                    |part: usize| part_color(&craft.spec.paint, craft.surface.parts[part].part);
+                field::painted_structure(f, paint)
+            });
+            if field.is_some() {
+                let body = mesh.unwrap_or_default();
+                self.canvas.renderer.set(Layer::Body, &body);
+            } else {
+                self.upload_body(craft, state, None, clipped, keep);
+            }
+        } else if let Some(walls) = walls.filter(|_| state.mesh.steps && state.shows_flow_grid()) {
+            let body = grid::steps(walls).0;
+            self.canvas.renderer.set(Layer::Body, &body);
+        } else if state.mode == ViewMode::Stress && state.mesh.inner && whole && field.is_some() {
+            self.canvas.renderer.set(Layer::Body, &Mesh::default());
+        } else if state.mode == ViewMode::Stress {
             // Nothing is drawn as stressed until there is a result.
             if let Some(f) = field {
                 let range = stress_range(&f.stress);
@@ -243,14 +280,97 @@ impl View {
         } else {
             self.upload_body(craft, state, snapshot, clipped, keep);
         }
-        self.canvas
-            .renderer
-            .set(Layer::Interior, &interior(craft, state, cabin.as_deref()));
+        let inner = field.filter(|_| whole && state.mesh.inner && state.shows_structure());
+        let interior = inner.map_or_else(
+            || interior(craft, state, cabin.as_deref()),
+            |f| {
+                let stressed = state.mode == ViewMode::Stress;
+                let range = stress_range(&f.stress);
+                grid::inner_structure(f, Self::deformation(state), |v| {
+                    if stressed {
+                        rgba(v, range)
+                    } else {
+                        [150, 162, 180, 255]
+                    }
+                })
+                .0
+            },
+        );
+        self.canvas.renderer.set(Layer::Interior, &interior);
         self.canvas.renderer.set(
             Layer::Slice,
             &overlay(craft, state, snapshot, cabin.as_deref()),
         );
         self.shown = Some(shown);
+    }
+
+    /// Factor of the displacements. Without a result on display the model keeps its shape.
+    fn deformation(state: &UiState) -> f32 {
+        if state.mode == ViewMode::Stress {
+            state.exaggeration
+        } else {
+            0.0
+        }
+    }
+
+    fn upload_lines(
+        &mut self,
+        craft: &Craft,
+        state: &UiState,
+        snapshot: Option<&Arc<Snapshot>>,
+        field: Option<&Arc<StressField>>,
+    ) {
+        let slice = snapshot.and_then(|s| s.slice.as_ref());
+        let shown = ShownLines {
+            craft: craft.id,
+            state: UiState {
+                running: false,
+                ..state.clone()
+            },
+            grid: snapshot.zip(slice).map_or((0, 0, 0), |(s, slice)| {
+                (s.config_id, slice.axis, slice.position.to_bits())
+            }),
+            stress: address(field),
+        };
+        if self.lines.as_ref() == Some(&shown) {
+            return;
+        }
+        self.lines = Some(shown);
+        let choice = state.mesh;
+        let mut lines = Mesh::default();
+        if let Some(f) = field.filter(|_| state.shows_structure()) {
+            let scale = Self::deformation(state);
+            let whole = state.focus == Focus::Aircraft;
+            let inner = choice.inner && whole;
+            if inner {
+                lines = grid::inner_structure(f, scale, |_| EDGE).1;
+            }
+            if choice.elements {
+                let color = if inner { FAINT } else { EDGE };
+                let keep = |part: usize| match state.focus {
+                    Focus::Aircraft => true,
+                    Focus::Cabin(_) => part == FUSELAGE,
+                    Focus::Engine(side) => part == if side > 0.0 { 6 } else { 7 },
+                };
+                let inside = |x: f32| match state.focus {
+                    Focus::Cabin(at) => {
+                        let (from, to) = cabin::extent(&craft.spec, at);
+                        (from..=to).contains(&x)
+                    }
+                    Focus::Aircraft | Focus::Engine(_) => true,
+                };
+                lines.extend(&grid::elements(f, scale, !whole, color, keep, inside));
+            }
+        }
+        if state.shows_flow_grid() {
+            if let Some(s) = snapshot.filter(|_| choice.steps) {
+                lines.extend(&grid::steps(&s.walls).1);
+            }
+            if let Some(slice) = slice.filter(|_| choice.flow) {
+                lines.extend(&grid::flow(slice, state.method));
+            }
+        }
+        self.canvas.renderer.set(Layer::Lines, &lines);
     }
 
     fn upload_body(

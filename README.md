@@ -13,6 +13,8 @@ and shows the results in 3D while they develop.
 | Outer flow | Compressible Euler equations with the energy equation, by finite differences (FDM) or finite volumes (FVM). Switch at any time. |
 | Structure | Finite element model of shells and beams, with real window and door openings that show stress concentration |
 | Flight control | Nonlinear six-degree-of-freedom flight, natural modes, transfer functions, autopilot with stability margins |
+| Whole flight | Automatic take-off, climb, cruise, descent and landing, with flaps, landing gear and brakes |
+| Fly it yourself | Steer the aircraft in cruise and watch the air flow and the stress answer while you fly |
 | Cabin | Air flow and temperature between the seats |
 | Engine | Turbofan cycle: temperature, pressure, velocity and rotor stress |
 | Checks | Built-in comparison with exact and published solutions |
@@ -36,6 +38,23 @@ Click the fuselage to open the cabin, or an engine to open the nacelle:
 
 ![Cabin](docs/img/cabin.png)
 ![Engine](docs/img/engine.png)
+
+The computation grids: finite elements of the skin and the structure behind it, the grid points of FDM,
+and the control volumes of FVM with the body as the flow solver sees it:
+
+![Finite elements](docs/img/elements.png)
+![Grid of the finite differences](docs/img/fdm_grid.png)
+![Grid of the finite volumes](docs/img/fvm_grid.png)
+
+A whole flight under automatic control, here just after take-off and just before touchdown:
+
+![Take-off](docs/img/takeoff.png)
+![Landing](docs/img/landing.png)
+
+Flying by hand. The pressure on the aircraft in a roll, and the stress while the nose is pulled up:
+
+![Pressure in a roll](docs/img/pilot.png)
+![Stress while pulling up](docs/img/pilot_stress.png)
 
 The autopilot flies a climb, a turn and an acceleration:
 
@@ -81,6 +100,26 @@ Downloading them needs a GitHub account.
 3. Choose what the colours show: paint, pressure, speed, temperature or stress.
 4. Drag to rotate, right-drag to move, use the wheel to zoom. Click the fuselage or an engine to look
    inside.
+
+**Computation grids.** The *Computation grids* section on the left draws the finite elements in the paint
+or stress view, and the flow grid on the slice plane in the other views. The FDM and FVM pictures show
+the same grid in the way each method uses it.
+
+**From runway to runway.** On the *Flight control* page, choose *Runway to runway* and press the start
+button. The list of flight phases shows the progress.
+
+**Flying yourself.** The *Fly it yourself* page starts in level flight:
+
+| Keys | Effect |
+| --- | --- |
+| S or ↓, W or ↑ | Nose up, nose down |
+| A or ←, D or → | Bank to the left, to the right |
+| Q, E | Rudder to the left, to the right |
+| R, F | More thrust, less thrust |
+| B | Spoilers, while held |
+
+You can also drag the stick with the mouse. The flow needs a few seconds to settle at the start. Then
+tick *Change from level flight* to see only what your steering changes.
 
 **Full or half.** The full analysis computes both sides and allows sideslip. The half analysis assumes a
 symmetry plane and takes about half the time.
@@ -128,7 +167,9 @@ The simulator shows how air, structure and control behave. It is not a design to
 - The flow has no viscosity, so there is no friction and no stall, and **drag is not reliable**.
 - Wing tips are about one cell thick on the interactive grid, so pressures there are coarse.
 - The deformation of the structure does not change the flow.
-- The flight model uses its own estimated coefficients. Take-off and landing are not simulated.
+- The flight model uses its own estimated coefficients. Runways are flat, at sea level and without wind.
+- While you fly, the flow is computed on a coarse grid that keeps up with the flight. It shows where
+  pressure and stress change, but its lift differs from that of the flight model.
 
 [Verification](docs/theory/07-verification.md) lists the measured differences from theory.
 

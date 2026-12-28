@@ -4,10 +4,12 @@
 
 mod app;
 mod camera;
+mod chase;
 mod colormap;
 mod flight;
 mod flight_view;
 mod i18n;
+mod pilot;
 mod plot;
 mod render;
 mod style;
