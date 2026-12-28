@@ -6,29 +6,22 @@ use crate::flight_view::scenes::turned;
 use crate::render::mesh::{Mesh, Rgba, style};
 use crate::render::viewport::{Projection, Scene, Viewport};
 use crate::render::{Layer, Look, light};
+use crate::world::{World, gates};
 use eframe::egui;
-use glam::{Mat3, Mat4, Vec2, Vec3};
+use glam::{Mat3, Mat4, Vec3};
 use sim_core::aircraft::AircraftSpec;
-use sim_core::flight::{Airframe, RUNWAY, Sample, State};
+use sim_core::flight::{Airframe, Mission, Sample};
 use std::f32::consts::FRAC_PI_2;
 
-const FIELD: Rgba = [40, 62, 50, 255];
-const FIELD_LINE: Rgba = [92, 124, 104, 150];
-const ASPHALT: Rgba = [62, 66, 74, 255];
-const PAINT: Rgba = [226, 230, 234, 255];
 const TYRE: Rgba = [30, 32, 36, 255];
 const STRUT: Rgba = [176, 182, 190, 255];
-/// Distance to the edge of the ground in m.
-const HORIZON: f32 = 45_000.0;
-/// The first runway starts this far behind the aircraft, in m.
-const RUN_UP: f64 = 60.0;
-
 /// What the picture shows besides the aircraft itself.
-pub struct Extras {
+pub struct Extras<'a> {
     pub slice: Mesh,
     pub lines: Mesh,
-    /// Distance from the start to the threshold of the destination, in m.
-    pub destination: Option<f64>,
+    pub world: &'a World,
+    /// Shows the way of this flight.
+    pub mission: Option<&'a Mission>,
 }
 
 /// Wheels and struts in the coordinates of the aircraft.
@@ -69,76 +62,6 @@ fn landing_gear(plane: &Airframe, extension: f32) -> Mesh {
     mesh
 }
 
-/// Ground around the aircraft. `place` takes metres east, north and up from the aircraft.
-fn ground(state: &State, destination: Option<f64>, place: impl Fn(Vec3) -> Vec3) -> (Mesh, Mesh) {
-    let (mut solid, mut lines) = (Mesh::default(), Mesh::default());
-    let height = state.altitude() as f32;
-    let mut flat = |min: Vec2, max: Vec2, lift: f32, color| {
-        let z = lift - height;
-        let corners = [
-            Vec3::new(min.x, min.y, z),
-            Vec3::new(max.x, min.y, z),
-            Vec3::new(max.x, max.y, z),
-            Vec3::new(min.x, max.y, z),
-        ];
-        solid.quad(corners.map(&place), [color; 4], style::UNLIT);
-    };
-    flat(Vec2::splat(-HORIZON), Vec2::splat(HORIZON), -0.3, FIELD);
-    let east = -state.east() as f32;
-    let (length, width) = (RUNWAY.0 as f32, RUNWAY.1 as f32);
-    for start in std::iter::once(-RUN_UP).chain(destination) {
-        let from = (start - state.north()) as f32;
-        if from.abs() > HORIZON {
-            continue;
-        }
-        let half = Vec2::new(width / 2.0, 0.0);
-        let near = Vec2::new(east, from);
-        let far = near + Vec2::Y * length;
-        flat(near - half, far + half, 0.0, ASPHALT);
-        let mut mark = |x: f32, y: f32, size: Vec2| {
-            let corner = near + Vec2::new(x, y);
-            flat(corner, corner + size, 0.15, PAINT);
-        };
-        for side in [-0.48_f32, 0.46] {
-            mark(side * width, 0.0, Vec2::new(0.02 * width, length));
-        }
-        for i in 0..(length / 60.0) as usize {
-            mark(-0.45, (i as f32).mul_add(60.0, 50.0), Vec2::new(0.9, 30.0));
-        }
-        for i in 0..8 {
-            let x = (i as f32 - 3.75) * 0.11 * width;
-            for y in [6.0, length - 36.0] {
-                mark(x, y, Vec2::new(0.05 * width, 30.0));
-            }
-        }
-        // Touchdown aim point.
-        for x in [-9.0, 5.0] {
-            mark(x, 300.0, Vec2::new(4.0, 45.0));
-        }
-    }
-    let step = if height < 400.0 {
-        100.0
-    } else if height < 3000.0 {
-        500.0
-    } else {
-        2000.0
-    };
-    let reach = 40.0 * step;
-    let place_line = |a: Vec2, b: Vec2| [a, b].map(|p| place(p.extend(-0.3 - height)));
-    // The lines stay on the ground while the aircraft moves over them.
-    let offset = |x: f64| -(x.rem_euclid(f64::from(step))) as f32;
-    let (ox, oy) = (offset(state.east()), offset(state.north()));
-    for i in -40..=40 {
-        let at = i as f32 * step;
-        let along = [Vec2::new(at + ox, -reach), Vec2::new(at + ox, reach)];
-        let across = [Vec2::new(-reach, at + oy), Vec2::new(reach, at + oy)];
-        for [a, b] in [along, across] {
-            lines.line(place_line(a, b), FIELD_LINE, 0);
-        }
-    }
-    (solid, lines)
-}
-
 /// Draws the scene. `body` is in the coordinates of the aircraft.
 #[expect(
     clippy::too_many_arguments,
@@ -151,7 +74,7 @@ pub fn show(
     plane: &Airframe,
     mut body: Mesh,
     now: &Sample,
-    extras: Extras,
+    extras: Extras<'_>,
     height: f32,
 ) -> Option<Projection> {
     let length = spec.fuselage.length.value as f32;
@@ -163,9 +86,11 @@ pub fn show(
     let motion = Mat4::from_mat3(turned(&now.state, 0.0)) * Mat4::from_translation(-center);
     let back = motion.inverse();
     let heading = Mat3::from_rotation_z(now.state.heading() as f32);
-    let (solid, mut lines) = ground(&now.state, extras.destination, |p| {
-        back.transform_point3(heading * p)
-    });
+    let place = |p| back.transform_point3(heading * p);
+    let (solid, mut lines) = extras.world.ground(&now.state, place);
+    if let Some(mission) = extras.mission {
+        lines.extend(&gates(mission, &now.state, place));
+    }
     view.set(Layer::Interior, &solid);
     view.set(Layer::Slice, &extras.slice);
     lines.extend(&extras.lines);
@@ -174,7 +99,11 @@ pub fn show(
         height,
         start: &|aspect| {
             let half = Vec3::new(0.5, 0.5, 0.2) * length;
-            OrbitCamera::frame_from(-half, half, [-FRAC_PI_2 - 0.4, 0.24], aspect)
+            let mut camera = OrbitCamera::frame_from(-half, half, [-FRAC_PI_2, 0.14], aspect);
+            camera.depth = [0.1, 8000.0];
+            // The aircraft in the lower half leaves the way ahead free.
+            camera.target.z = 0.16_f32.mul_add(length, camera.target.z);
+            camera
         },
         motion,
         look: Look {
@@ -190,7 +119,7 @@ pub fn show(
 mod tests {
     use super::*;
     use sim_core::aircraft::Catalog;
-    use sim_core::flight::{FlightSim, Plan};
+    use sim_core::flight::{FlightSim, Plan, Track};
 
     #[test]
     fn wheels_stand_on_the_runway() {
@@ -198,7 +127,7 @@ mod tests {
             let plan = Plan {
                 altitude: 5000.0,
                 mach: 0.6,
-                distance: 300_000.0,
+                track: Track::straight(300_000.0),
             };
             let sim = FlightSim::on_runway(spec, plan).unwrap();
             let gear = landing_gear(&sim.plane, 1.0);
@@ -210,13 +139,11 @@ mod tests {
             let state = sim.sample().state;
             assert!((lowest + state.altitude() as f32).abs() < 0.05, "{lowest}");
             assert!(landing_gear(&sim.plane, 0.0).vertices.is_empty());
-            let (solid, lines) = ground(&state, Some(300_000.0), |p| p);
-            let highest = solid
-                .vertices
-                .iter()
-                .map(|v| v.position[2])
-                .fold(f32::NEG_INFINITY, f32::max);
-            assert!((highest + state.altitude() as f32 - 0.15).abs() < 1e-3);
+            let (solid, lines) = World::straight(Some(300_000.0)).ground(&state, |p| p);
+            let paved = |v: &&crate::render::mesh::Vertex| {
+                (v.position[2] + state.altitude() as f32).abs() < 1e-3
+            };
+            assert!(solid.vertices.iter().any(|v| paved(&v)));
             assert_eq!(lines.vertices.len() % 2, 0);
         }
     }

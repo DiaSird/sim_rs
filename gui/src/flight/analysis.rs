@@ -1,8 +1,10 @@
 //! What linear control theory says about a flight.
 
-use sim_core::flight::{Channel, FlightSim, Gains, Margins, Mode, ModeKind, TransferFunction};
+use sim_core::flight::{
+    Channel, FlightSim, Gains, LinearModel, Margins, Mode, ModeKind, TransferFunction,
+};
 
-/// Results derived from the linear model at the starting condition.
+/// Results derived from the linear model at one flight condition.
 pub struct Theory {
     pub modes: Vec<Mode>,
     pub pitch: Margins,
@@ -14,15 +16,19 @@ pub struct Theory {
 }
 
 impl Theory {
+    /// About the condition at the start.
     pub fn new(sim: &FlightSim, channel: Channel) -> Self {
-        let model = sim.linear_model();
-        let gains = Gains::design(&model);
+        Self::about(&sim.linear_model(), channel)
+    }
+
+    pub fn about(model: &LinearModel, channel: Channel) -> Self {
+        let gains = Gains::design(model);
         let g = model.transfer(channel);
         let step = g.step_response(0.05, 401);
         Self {
             modes: model.modes(),
-            pitch: gains.pitch_loop(&model).margins(),
-            roll: gains.roll_loop(&model).margins(),
+            pitch: gains.pitch_loop(model).margins(),
+            roll: gains.roll_loop(model).margins(),
             channel,
             step: step
                 .into_iter()

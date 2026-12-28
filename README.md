@@ -14,7 +14,7 @@ and shows the results in 3D while they develop.
 | Structure | Finite element model of shells and beams, with real window and door openings that show stress concentration |
 | Flight control | Nonlinear six-degree-of-freedom flight, natural modes, transfer functions, autopilot with stability margins |
 | Whole flight | Automatic take-off, climb, cruise, descent and landing, with flaps, landing gear and brakes |
-| Fly it yourself | Steer the aircraft in cruise and watch the air flow and the stress answer while you fly |
+| Flight simulator | Fly between airports in Japan, by keyboard, game controller or autopilot, while the air flow, the stress and the control system answer live |
 | Cabin | Air flow and temperature between the seats |
 | Engine | Turbofan cycle: temperature, pressure, velocity and rotor stress |
 | Checks | Built-in comparison with exact and published solutions |
@@ -51,7 +51,14 @@ A whole flight under automatic control, here just after take-off and just before
 ![Take-off](docs/img/takeoff.png)
 ![Landing](docs/img/landing.png)
 
-Flying by hand. The pressure on the aircraft in a roll, and the stress while the nose is pulled up:
+The flight simulator on its three routes: take-off in Tokyo with the pressure on the aircraft, cruise
+towards Osaka with the charts of the control system, and the approach to Okinawa:
+
+![Take-off from Haneda](docs/img/route_takeoff.png)
+![Cruise towards Itami](docs/img/route_cruise.png)
+![Approach to Naha](docs/img/route_landing.png)
+
+Free flight by hand. The pressure on the aircraft in a roll, and the stress while the nose is pulled up:
 
 ![Pressure in a roll](docs/img/pilot.png)
 ![Stress while pulling up](docs/img/pilot_stress.png)
@@ -108,18 +115,37 @@ the same grid in the way each method uses it.
 **From runway to runway.** On the *Flight control* page, choose *Runway to runway* and press the start
 button. The list of flight phases shows the progress.
 
-**Flying yourself.** The *Fly it yourself* page starts in level flight:
+**Flight simulator.** Choose a route on the *Flight simulator* page:
 
-| Keys | Effect |
-| --- | --- |
-| S or ↓, W or ↑ | Nose up, nose down |
-| A or ←, D or → | Bank to the left, to the right |
-| Q, E | Rudder to the left, to the right |
-| R, F | More thrust, less thrust |
-| B | Spoilers, while held |
+| Route | Runways | Cruise | Flight time |
+| --- | --- | --- | --- |
+| Tokyo Haneda to Sapporo New Chitose | 34L to 01L | 10,000 m, Mach 0.76 | 72 min |
+| Tokyo Haneda to Osaka Itami | 16R to 32L | 7,000 m, Mach 0.70 | 44 min |
+| Fukuoka to Okinawa Naha | 16L to 18L | 10,000 m, Mach 0.76 | 75 min |
 
-You can also drag the stick with the mouse. The flow needs a few seconds to settle at the start. Then
-tick *Change from level flight* to see only what your steering changes.
+Press *Run* or the space bar to take off. Follow the pink frames; on the approach, keep both pink bars in
+the middle. The time scale goes up to 30, and *Skip to the next phase* jumps ahead. At first the copilot
+sets thrust, flaps, landing gear and brakes, so you only steer. The autopilot can take over at any time.
+*Free flight* starts in the air instead.
+
+A game controller is found by itself, also when you connect it later:
+
+| Controller | Keys | Effect |
+| --- | --- | --- |
+| Left stick | S W A D or arrows | Pitch and bank. Pull the stick or press S to raise the nose |
+| Right stick, L1 and R1 | Q, E | Rudder, and steering on the ground |
+| R2, L2 | R, F | More thrust, less thrust |
+| A or × | T | Autopilot on and off |
+| Y or △ | C | Copilot on and off |
+| X or □ | G | Landing gear |
+| B or ○ | B | Brakes and spoilers, while held |
+| Up, down | Z, X | Flaps in, flaps out |
+| Start | Space | Pause |
+
+
+You can also drag the stick on the screen with the mouse. The flow needs about 15 seconds to settle at the
+start. *Change from level flight* shows only what your steering changes, once the flight has reached its
+cruise or you have set a reference yourself.
 
 **Full or half.** The full analysis computes both sides and allows sideslip. The half analysis assumes a
 symmetry plane and takes about half the time.
@@ -134,6 +160,8 @@ To take the pictures above again:
 ```sh
 cargo run --release -p sim_gui -- --tour docs/img
 ```
+
+On Linux the controller support needs the package `libudev-dev` (Debian, Ubuntu) for building.
 
 If the linker is not found on Windows, install the Visual Studio *Desktop development with C++* tools.
 Settings for a single computer can go into `.cargo/local.toml`, which git ignores.
@@ -189,6 +217,11 @@ cargo test --release --workspace
 
 Not implemented yet: smoothed particle hydrodynamics (SPH), CUDA and two-way coupling between flow and
 structure.
+
+## Data
+
+Runways: [OurAirports](https://ourairports.com/data/). Coast:
+[Natural Earth](https://www.naturalearthdata.com/). Both are in the public domain.
 
 ## Licence
 

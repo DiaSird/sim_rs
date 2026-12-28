@@ -7,7 +7,7 @@ use super::state::{Focus, MeshChoice, ViewMode};
 use super::{App, Page};
 use crate::flight_view::Show;
 use crate::i18n::{Language, Translator};
-use crate::pilot::Shown;
+use crate::pilot::{Flight, Shown, Tab};
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Vec2};
 use sim_core::flight::Phase;
 use sim_core::sim::{Method, Quantity};
@@ -23,7 +23,7 @@ const CLICK: [u32; 3] = [6, 8, 10];
 const PATIENCE: u64 = 400;
 const FLOW_STEPS: u64 = 1500;
 
-const STEPS: [&str; 21] = [
+const STEPS: [&str; 24] = [
     "overview",
     "elements",
     "fdm_grid",
@@ -39,6 +39,9 @@ const STEPS: [&str; 21] = [
     "transfer",
     "takeoff",
     "landing",
+    "route_takeoff",
+    "route_cruise",
+    "route_landing",
     "pilot",
     "pilot_stress",
     "theory",
@@ -180,7 +183,19 @@ impl Tour {
                     view.show = Show::Chase;
                 }
             }
-            "pilot" => app.page = Page::Pilot,
+            "route_takeoff" | "route_cruise" | "route_landing" => {
+                app.page = Page::Pilot;
+                app.pilot.look.shown = Shown::Pressure;
+                app.pilot.look.slice = None;
+                app.pilot.tab = match self.steps[self.step] {
+                    "route_cruise" => Tab::Control,
+                    _ => Tab::Air,
+                };
+            }
+            "pilot" => {
+                app.page = Page::Pilot;
+                app.pilot.look.slice = Some(0);
+            }
             "pilot_stress" => {
                 app.page = Page::Pilot;
                 app.pilot.look.shown = Shown::Stress;
@@ -230,6 +245,7 @@ impl Tour {
             "fdm_grid" | "fvm_grid" => {
                 slice(Quantity::Pressure) && snapshot.as_ref().is_some_and(|s| s.step >= 400)
             }
+            "route_takeoff" | "route_cruise" | "route_landing" => app.pilot.settled(),
             "pilot" => app.pilot.computed().is_some_and(|t| t >= 2.0),
             "pilot_stress" => app.pilot.computed().is_some_and(|t| t >= 5.0),
             "speed" => slice(Quantity::Speed),
@@ -264,7 +280,13 @@ impl Tour {
             self.click = app.craft.as_ref().and_then(|c| app.view.place_of(c, false));
         }
         if let Some(craft) = app.craft.as_ref().filter(|_| self.frame == 2) {
+            let pilot = &mut app.pilot;
+            let mut open = |flight, to| pilot.open(ctx, &craft.spec, flight, to);
             match name {
+                "route_takeoff" => open(Flight::Route(0), Some((Phase::Climb, 0.0))),
+                "route_cruise" => open(Flight::Route(1), Some((Phase::Climb, 640.0))),
+                "route_landing" => open(Flight::Route(2), Some((Phase::Approach, 260.0))),
+                "pilot" => open(Flight::Free, None),
                 "flight" => app.flight.start_demo(&craft.spec),
                 "takeoff" => app.flight.skip_to(&craft.spec, Phase::Climb, 3.0),
                 "landing" => app.flight.skip_to(&craft.spec, Phase::Flare, 0.0),

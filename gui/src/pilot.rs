@@ -1,31 +1,56 @@
-//! Fly the aircraft by hand and watch how the air flow and the stress answer.
+//! A flight simulator: from airport to airport by hand or by autopilot, while the air flow and the
+//! stress answer.
 
+mod controller;
 mod input;
 mod live;
+mod panels;
 mod picture;
 
 use crate::app::layers::stress_range;
-use crate::flight::crash_key;
+use crate::flight::analysis::Theory;
 use crate::flight_view::scenes::Plane;
 use crate::i18n::Translator;
-use crate::plot::{Line, chart, horizon};
 use crate::render::viewport::Viewport;
-use eframe::egui::{self, RichText, Slider};
+use crate::world::World;
+use controller::Controller;
+use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use input::Input;
+use input::{Action, Input};
 use live::Live;
 use sim_core::aircraft::AircraftSpec;
-use sim_core::flight::{Configuration, ControlMode, FlightSim, GRAVITY, Sample, Stick, atmosphere};
+use sim_core::flight::{Configuration, ControlMode, FlightSim, Phase, Route, Stick};
 use sim_core::sim::{Quantity, SliceRequest};
 use std::collections::VecDeque;
 
-/// Seconds shown in the charts, and between their points.
-const WINDOW: f64 = 60.0;
+/// Number of points in the charts, and real seconds between them.
+const POINTS: usize = 600;
 const RECORD: f64 = 0.1;
+/// Close to the ground the flight slows down to these time scales: by hand and by autopilot.
+const NEAR_GROUND: (f64, [f64; 2]) = (900.0, [1.0, 2.0]);
+/// Longest flight in s that is skipped at once.
+const LONGEST: f64 = 9000.0;
+
+/// Which flight to make.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Flight {
+    /// Index into the routes between airports.
+    Route(usize),
+    /// Starts in level flight and goes anywhere.
+    Free,
+}
+
+/// What the charts show.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Air,
+    Control,
+}
 
 /// What the colors of the aircraft show.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shown {
+    Paint,
     Pressure,
     Speed,
     Temperature,
@@ -33,7 +58,8 @@ pub enum Shown {
 }
 
 impl Shown {
-    const ALL: [(Self, &'static str); 4] = [
+    const ALL: [(Self, &'static str); 5] = [
+        (Self::Paint, "mode.paint"),
         (Self::Pressure, "mode.pressure"),
         (Self::Speed, "mode.speed"),
         (Self::Temperature, "mode.temperature"),
@@ -42,7 +68,7 @@ impl Shown {
 
     const fn quantity(self) -> Quantity {
         match self {
-            Self::Pressure | Self::Stress => Quantity::Pressure,
+            Self::Paint | Self::Pressure | Self::Stress => Quantity::Pressure,
             Self::Speed => Quantity::Speed,
             Self::Temperature => Quantity::Temperature,
         }
@@ -84,6 +110,16 @@ struct Point {
     lift: f64,
     flow_lift: f64,
     stress: f64,
+    altitude: f64,
+    speed: f64,
+    /// Altitude and speed of the flight plan.
+    plan: [f64; 2],
+    pitch: f64,
+    roll: f64,
+    /// Elevator, aileron and rudder in degrees.
+    surfaces: [f64; 3],
+    /// Share of the available thrust in percent.
+    thrust: f64,
 }
 
 pub struct PilotPage {
@@ -94,7 +130,21 @@ pub struct PilotPage {
     sim: Option<FlightSim>,
     live: Option<Live>,
     pub look: Look,
+    flight: Flight,
+    /// The flight that the world was built for.
+    world_of: Option<Flight>,
+    world: World,
+    pub tab: Tab,
     input: Input,
+    controller: Controller,
+    controller_name: Option<String>,
+    autopilot: bool,
+    copilot: bool,
+    time_scale: f64,
+    slow: bool,
+    /// Distance behind the threshold and to the right of the centre line at touchdown, in m.
+    landing: Option<[f64; 2]>,
+    linear: Option<(f64, Theory)>,
     throttle: f64,
     assisted: bool,
     shape: Configuration,
@@ -103,6 +153,8 @@ pub struct PilotPage {
     running: bool,
     pending: f64,
     points: VecDeque<Point>,
+    /// Real time since the last point.
+    since_point: f64,
     /// Upper end of the stress colors in MPa. It stays fixed during a flight, so that the same
     /// color always means the same stress.
     stress_top: Option<f32>,
@@ -113,6 +165,9 @@ pub struct PilotPage {
 impl PilotPage {
     pub fn new(gpu: Option<RenderState>) -> Self {
         Self {
+            controller: gpu
+                .as_ref()
+                .map_or_else(Controller::default, |_| Controller::new()),
             view: gpu.map(Viewport::new),
             plane: None,
             aircraft: String::new(),
@@ -121,9 +176,20 @@ impl PilotPage {
             look: Look {
                 shown: Shown::Pressure,
                 change: false,
-                slice: Some(0),
+                slice: None,
                 mesh: false,
             },
+            flight: Flight::Route(0),
+            world_of: None,
+            world: World::default(),
+            tab: Tab::Air,
+            controller_name: None,
+            autopilot: false,
+            copilot: true,
+            time_scale: 1.0,
+            slow: true,
+            landing: None,
+            linear: None,
             input: Input::default(),
             throttle: 0.0,
             assisted: true,
@@ -133,6 +199,7 @@ impl PilotPage {
             running: true,
             pending: 0.0,
             points: VecDeque::new(),
+            since_point: 0.0,
             stress_top: None,
             settled: None,
         }
@@ -140,6 +207,10 @@ impl PilotPage {
 
     fn restart(&mut self, ctx: &egui::Context, spec: &AircraftSpec) {
         self.prepare(spec);
+        self.start_live(ctx, spec);
+    }
+
+    fn start_live(&mut self, ctx: &egui::Context, spec: &AircraftSpec) {
         if let Some(sim) = &self.sim {
             let repaint = ctx.clone();
             let live = self
@@ -150,21 +221,96 @@ impl PilotPage {
         }
     }
 
-    /// Puts the aircraft into level flight.
+    /// Puts the aircraft at the start of the flight.
     fn prepare(&mut self, spec: &AircraftSpec) {
         if self.plane.as_ref().is_none_or(|p| p.id != spec.id) {
             self.plane = Some(Plane::new(spec));
         }
         self.aircraft.clone_from(&spec.id);
-        self.sim = FlightSim::new(spec, self.altitude, self.mach);
-        self.throttle = self.sim.as_ref().map_or(0.0, FlightSim::throttle);
+        let route = match self.flight {
+            Flight::Route(i) => Route::ALL.get(i),
+            Flight::Free => None,
+        };
+        if self.world_of != Some(self.flight) {
+            self.world = route.map_or_else(World::default, World::japan);
+            self.world_of = Some(self.flight);
+        }
+        self.sim = route.map_or_else(
+            || FlightSim::new(spec, self.altitude, self.mach),
+            |r| FlightSim::on_runway(spec, r.plan()),
+        );
         self.shape = Configuration::default();
+        self.throttle = 0.0;
+        self.sync();
         self.input = Input::default();
         self.points.clear();
         self.pending = 0.0;
         self.stress_top = None;
         self.settled = None;
-        self.running = true;
+        self.landing = None;
+        self.linear = None;
+        // On the runway the aircraft waits for the pilot.
+        self.running = route.is_none();
+    }
+
+    /// Takes over what the automatic systems have set, so that nothing jumps when they let go.
+    fn sync(&mut self) {
+        if let Some(sim) = &self.sim {
+            self.throttle = sim.throttle();
+            let shape = sim.sample().controls.configuration;
+            self.shape.flaps = shape.flaps;
+            self.shape.gear = shape.gear.round();
+        }
+    }
+
+    /// Whether thrust, flaps and landing gear are set by the flight plan.
+    fn automatic(&self) -> bool {
+        let planned = self.sim.as_ref().is_some_and(|s| s.mission().is_some());
+        planned && (self.autopilot || self.copilot)
+    }
+
+    /// Starts a flight and lets the autopilot fly some seconds into a phase, for pictures.
+    pub fn open(
+        &mut self,
+        ctx: &egui::Context,
+        spec: &AircraftSpec,
+        flight: Flight,
+        to: Option<(Phase, f64)>,
+    ) {
+        self.flight = flight;
+        self.prepare(spec);
+        if let (Some(sim), Some((phase, seconds))) = (&mut self.sim, to) {
+            while sim.phase().is_some_and(|p| p < phase) && sim.time() < LONGEST {
+                sim.advance(1.0);
+            }
+            sim.advance(seconds);
+            self.autopilot = true;
+            self.sync();
+        }
+        self.start_live(ctx, spec);
+        self.running = flight == Flight::Free || to.is_some();
+    }
+
+    /// The autopilot flies to the next phase at once.
+    fn skip(&mut self) {
+        let Some(sim) = &mut self.sim else { return };
+        if !sim.engage() {
+            return;
+        }
+        let (phase, end) = (sim.phase(), sim.time() + LONGEST);
+        while sim.phase() == phase && sim.time() < end && sim.crash().is_none() {
+            sim.advance(0.5);
+        }
+        self.sync();
+        self.points.clear();
+        if let Some(live) = &mut self.live {
+            live.disturb();
+        }
+    }
+
+    /// Whether the flow and the stress belong to the present flight.
+    pub fn settled(&self) -> bool {
+        self.live.as_ref().is_some_and(Live::settled)
     }
 
     /// Stops the computations while another page is shown.
@@ -190,67 +336,98 @@ impl PilotPage {
         Some(self.sim.as_ref()?.sample().time - self.settled?)
     }
 
+    fn act(&mut self, action: Action) {
+        let flaps = |now: f64, by: f64| ((5.0 * now).round() / 5.0 + by).clamp(0.0, 1.0);
+        match action {
+            Action::Autopilot => self.autopilot = !self.autopilot,
+            Action::Copilot => self.copilot = !self.copilot,
+            Action::Gear => self.shape.gear = 1.0 - self.shape.gear.round(),
+            Action::FlapsUp => self.shape.flaps = flaps(self.shape.flaps, -0.2),
+            Action::FlapsDown => self.shape.flaps = flaps(self.shape.flaps, 0.2),
+            Action::Pause => self.running = !self.running,
+        }
+    }
+
+    /// Flight seconds per real second.
+    fn pace(&self, sim: &FlightSim) -> f64 {
+        let low = sim.mission().is_some_and(|m| m.phase != Phase::Stopped)
+            && sim.sample().state.altitude() < NEAR_GROUND.0;
+        if low && self.slow {
+            let most = NEAR_GROUND.1[usize::from(self.autopilot)];
+            self.time_scale.min(most)
+        } else {
+            self.time_scale
+        }
+    }
+
     fn advance(&mut self, elapsed: f64) {
         self.input.advance(elapsed);
+        for action in std::mem::take(&mut self.input.actions) {
+            self.act(action);
+        }
         self.throttle = (0.4 * self.input.throttle)
             .mul_add(elapsed, self.throttle)
             .clamp(0.0, 1.0);
+        self.since_point += elapsed;
         let Some(sim) = self.sim.as_mut().filter(|_| self.running) else {
             return;
         };
-        let [pitch, roll, yaw] = self.input.stick;
-        self.shape.spoilers = self.input.spoilers;
-        sim.mode = ControlMode::Pilot(Stick {
-            pitch,
-            roll,
-            yaw,
-            throttle: self.throttle,
-            configuration: self.shape,
-            assisted: self.assisted,
-        });
-        self.pending += elapsed.min(0.1);
+        self.shape.spoilers = self.input.brakes;
+        self.shape.brakes = self.input.brakes;
+        if self.autopilot {
+            self.autopilot = sim.engage();
+        }
+        if !self.autopilot {
+            let [pitch, roll, yaw] = self.input.stick;
+            sim.mode = ControlMode::Pilot(Stick {
+                pitch,
+                roll,
+                yaw,
+                throttle: self.throttle,
+                configuration: self.shape,
+                assisted: self.assisted,
+                copilot: self.copilot,
+            });
+        }
+        let pace = self.sim.as_ref().map_or(1.0, |s| self.pace(s));
+        self.pending = elapsed.min(0.1).mul_add(pace, self.pending);
         let whole = (self.pending * 100.0).floor() / 100.0;
         self.pending -= whole;
-        sim.advance(whole);
+        if let Some(sim) = &mut self.sim {
+            sim.advance(whole);
+            if self.landing.is_none()
+                && sim.touchdown().is_some()
+                && let Some(mission) = sim.mission()
+            {
+                let advice = mission.advice(&sim.plane, &sim.sample().state);
+                self.landing = Some([-advice.to_go, advice.fix.offset]);
+            }
+        }
+        if self.automatic() {
+            self.sync();
+        }
     }
 
     /// Adds the present values to the charts.
     fn record(&mut self) {
         let Some(sim) = &self.sim else { return };
-        let now = sim.sample();
-        if self
-            .points
-            .back()
-            .is_some_and(|p| now.time - p.time < RECORD)
-        {
+        let new = self.points.back().is_none_or(|p| sim.time() > p.time);
+        if self.since_point < RECORD || !new {
             return;
         }
-        let (flow, stress) = self
-            .live
-            .as_ref()
-            .map_or((None, None), |l| (l.flow(), l.stress()));
-        let s = &now.state;
-        let pressure = 0.5 * atmosphere(s.altitude()).density * s.airspeed().powi(2);
-        let weight = sim.plane.mass * GRAVITY;
-        self.points.push_back(Point {
-            time: now.time,
-            load: now.load_factor,
-            flow_load: stress
-                .as_ref()
-                .map_or(f64::NAN, |f| f64::from(f.load_factor)),
-            alpha: s.alpha().to_degrees(),
-            beta: s.beta().to_degrees(),
-            lift: now.load_factor * weight / (pressure * sim.plane.aero.wing_area),
-            flow_lift: flow.map_or(f64::NAN, |f| f64::from(f.forces.cl)),
-            stress: stress.as_ref().map_or(f64::NAN, |f| {
-                f64::from(f.stress.iter().copied().fold(0.0, f32::max))
-            }),
-        });
-        while self
-            .points
-            .front()
-            .is_some_and(|p| now.time - p.time > WINDOW)
-        {
+        self.since_point = 0.0;
+        let mut point = panels::point(sim);
+        if let Some(live) = &self.live {
+            if let Some(f) = live.stress() {
+                point.flow_load = f64::from(f.load_factor);
+                point.stress = f64::from(f.stress.iter().copied().fold(0.0, f32::max));
+            }
+            if let Some(f) = live.flow().filter(|_| point.lift.is_finite()) {
+                point.flow_lift = f64::from(f.forces.cl);
+            }
+        }
+        self.points.push_back(point);
+        while self.points.len() > POINTS {
             self.points.pop_front();
         }
     }
@@ -259,11 +436,14 @@ impl PilotPage {
         if self.aircraft != spec.id {
             self.restart(ui.ctx(), spec);
         }
-        self.input.read(ui.ctx());
+        let pad = self.controller.poll();
+        self.input.read(ui.ctx(), pad.as_ref());
+        self.controller_name = pad.map(|p| p.name);
         self.advance(f64::from(ui.input(|i| i.stable_dt)).min(0.1));
         if let (Some(live), Some(sim)) = (&mut self.live, &self.sim) {
             let now = sim.sample();
-            live.follow(&now);
+            let level = sim.mission().is_none_or(|m| m.phase == Phase::Cruise);
+            live.follow(&now, level);
             if self.settled.is_none() && live.reference.is_some() {
                 self.settled = Some(now.time);
             }
@@ -292,145 +472,6 @@ impl PilotPage {
             self.picture(ui, tr, spec, height);
         });
     }
-
-    fn controls(&mut self, ui: &mut egui::Ui, tr: &Translator, spec: &AircraftSpec) {
-        ui.horizontal(|ui| {
-            let action = if self.running {
-                "action.pause"
-            } else {
-                "action.run"
-            };
-            if ui.button(RichText::new(tr.t(action)).strong()).clicked() {
-                self.running = !self.running;
-            }
-            if ui.button(tr.t("flight.restart")).clicked() {
-                self.restart(ui.ctx(), spec);
-            }
-        });
-        let Some(sim) = &self.sim else {
-            ui.colored_label(ui.visuals().error_fg_color, tr.t("flight.refused"));
-            self.start(ui, tr);
-            return;
-        };
-        if let Some(crash) = sim.crash() {
-            ui.colored_label(ui.visuals().error_fg_color, tr.t(crash_key(crash)));
-        }
-        let now = sim.sample();
-        ui.separator();
-        ui.horizontal(|ui| {
-            self.input.pad(ui, 120.0);
-            horizon(ui, now.state.roll(), now.state.pitch(), 120.0);
-        });
-        ui.label(RichText::new(tr.t("pilot.keys")).small());
-        ui.checkbox(&mut self.assisted, tr.t("pilot.assisted"))
-            .on_hover_text(tr.t("pilot.assisted_hint"));
-        ui.label(tr.t("flight.throttle"));
-        let percent = |v: f64, _| format!("{:.0} %", 100.0 * v);
-        ui.add(Slider::new(&mut self.throttle, 0.0..=1.0).custom_formatter(percent));
-        ui.label(tr.t("flight.flaps"));
-        ui.add(Slider::new(&mut self.shape.flaps, 0.0..=1.0).custom_formatter(percent));
-        ui.separator();
-        ui.strong(tr.t("pilot.colors"));
-        let old = self.look;
-        ui.horizontal_wrapped(|ui| {
-            for (shown, key) in Shown::ALL {
-                ui.selectable_value(&mut self.look.shown, shown, tr.t(key));
-            }
-        });
-        ui.checkbox(&mut self.look.change, tr.t("pilot.change"))
-            .on_hover_text(tr.t("pilot.change_hint"));
-        if let Some(live) = &mut self.live {
-            if ui.button(tr.t("pilot.set_reference")).clicked() {
-                live.set_reference();
-            }
-        }
-        ui.label(tr.t("label.slice_axis"));
-        for (slice, key) in [
-            (None, "pilot.no_slice"),
-            (Some(0), "axis.x"),
-            (Some(1), "axis.y"),
-            (Some(2), "axis.z"),
-        ] {
-            ui.radio_value(&mut self.look.slice, slice, tr.t(key));
-        }
-        ui.checkbox(&mut self.look.mesh, tr.t("pilot.mesh"));
-        if old != self.look {
-            let length = spec.fuselage.length.value as f32;
-            if let Some(live) = &self.live {
-                live.set_slice(self.look.request(length));
-            }
-        }
-        ui.separator();
-        self.start(ui, tr);
-    }
-
-    /// Condition for the next start.
-    fn start(&mut self, ui: &mut egui::Ui, tr: &Translator) {
-        ui.strong(tr.t("flight.start"));
-        ui.label(tr.t("label.altitude"));
-        ui.add(
-            Slider::new(&mut self.altitude, 1000.0..=12_000.0)
-                .suffix(" m")
-                .fixed_decimals(0),
-        );
-        ui.label(tr.t("label.mach"));
-        ui.add(Slider::new(&mut self.mach, 0.3..=0.85).fixed_decimals(2));
-    }
-
-    fn answers(&self, ui: &mut egui::Ui, tr: &Translator) {
-        ui.heading(tr.t("pilot.answers"));
-        let ready = self.live.as_ref().is_some_and(|l| l.reference.is_some());
-        if !ready {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(tr.t("pilot.starting"));
-            });
-        }
-        let line = |name, value: &dyn Fn(&Point) -> f64| Line {
-            name,
-            points: self.points.iter().map(|p| [p.time, value(p)]).collect(),
-        };
-        let (model, flow) = (tr.t("pilot.flight_model"), tr.t("pilot.computed_flow"));
-        let charts = [
-            (
-                "plot.load",
-                0.4,
-                vec![line(model, &|p| p.load), line(flow, &|p| p.flow_load)],
-            ),
-            (
-                "plot.lift",
-                0.2,
-                vec![line(model, &|p| p.lift), line(flow, &|p| p.flow_lift)],
-            ),
-            (
-                "plot.angles",
-                2.0,
-                vec![
-                    line(tr.t("label.alpha"), &|p| p.alpha),
-                    line(tr.t("label.beta"), &|p| p.beta),
-                ],
-            ),
-            ("plot.stress", 40.0, vec![line("", &|p| p.stress)]),
-        ];
-        for (title, least, lines) in charts {
-            chart(ui, tr.t(title), &lines, least, 118.0);
-        }
-        if let Some(sim) = &self.sim {
-            let Sample { controls: c, .. } = sim.sample();
-            egui::Grid::new("surfaces").num_columns(2).show(ui, |ui| {
-                for (key, angle) in [
-                    ("flight.elevator", c.elevator),
-                    ("flight.aileron", c.aileron),
-                    ("flight.rudder", c.rudder),
-                ] {
-                    ui.label(tr.t(key));
-                    ui.strong(format!("{:.1}°", angle.to_degrees()));
-                    ui.end_row();
-                }
-            });
-        }
-        ui.label(RichText::new(tr.t("pilot.scope")).small().weak());
-    }
 }
 
 #[cfg(test)]
@@ -442,6 +483,7 @@ mod tests {
     fn stick_moves_the_aircraft_and_charts_stay_short() {
         let spec = &Catalog::load(None).aircraft[0];
         let mut page = PilotPage::new(None);
+        page.flight = Flight::Free;
         page.prepare(spec);
         page.hold(Some([0.0, 1.0, 0.0]));
         for _ in 0..60 {
@@ -454,19 +496,48 @@ mod tests {
             page.advance(0.1);
             page.record();
         }
-        assert!(page.points.len() as f64 <= WINDOW / RECORD + 2.0);
+        assert!(page.points.len() <= POINTS && page.points.len() > 500);
         assert!(page.points.iter().all(|p| p.load.is_finite()));
+    }
+
+    #[test]
+    fn flight_by_autopilot_can_be_taken_over_and_skipped() {
+        let spec = &Catalog::load(None).aircraft[0];
+        let mut page = PilotPage::new(None);
+        page.flight = Flight::Route(1);
+        page.prepare(spec);
+        assert!(!page.running && page.automatic());
+        page.act(Action::Pause);
+        page.act(Action::Autopilot);
+        let phase = |page: &PilotPage| page.sim.as_ref().unwrap().phase().unwrap();
+        for _ in 0..600 {
+            page.advance(0.1);
+        }
+        assert_eq!(phase(&page), Phase::Climb);
+        page.act(Action::Autopilot);
+        page.advance(0.1);
+        let mode = &page.sim.as_ref().unwrap().mode;
+        assert!(matches!(mode, ControlMode::Pilot(_)) && !page.autopilot);
+        let set = page.sim.as_ref().unwrap().throttle();
+        assert!(set > 0.1 && (page.throttle - set).abs() < 1e-9, "{set}");
+        for _ in 0..6 {
+            page.skip();
+        }
+        assert_eq!(phase(&page), Phase::Stopped);
+        page.advance(0.1);
+        assert!(page.landing.is_some() && page.sim.as_ref().unwrap().crash().is_none());
     }
 
     #[test]
     fn live_flow_and_stress_follow_the_flight() {
         let spec = &Catalog::load(None).aircraft[0];
         let mut page = PilotPage::new(None);
+        page.flight = Flight::Free;
         page.restart(&egui::Context::default(), spec);
         let start = std::time::Instant::now();
         while page.live.as_ref().unwrap().stress().is_none() {
             let now = page.sim.as_ref().unwrap().sample();
-            page.live.as_mut().unwrap().follow(&now);
+            page.live.as_mut().unwrap().follow(&now, true);
             assert!(start.elapsed().as_secs() < 170, "no stress");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

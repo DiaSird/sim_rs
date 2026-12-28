@@ -1,7 +1,7 @@
 # 5. Flight control
 
 Code: [`core/src/flight`](../../core/src/flight): `transfer.rs`, `linear.rs`, `autopilot.rs`,
-`simulation.rs`, `mission.rs`.
+`simulation.rs`, `mission.rs`, `track.rs`, `route.rs`.
 
 ## 5.1 Transfer functions
 
@@ -108,6 +108,16 @@ K_r = \frac{\max\left(0,\ 2\cdot0.5\,\omega_{dr} + Y_v + N_r\right)}{|N_{\delta_
 \delta_r = K_r\,\frac{\tau s}{\tau s + 1}\,r, \quad \tau = 3\ \text{s}
 $$
 
+Ailerons also yaw the aircraft away from the turn. At low speed the sideslip from this can lift the wing
+that should go down until the ailerons reach their limit. The rudder therefore moves with the ailerons and
+cancels their yaw:
+
+$$
+\delta_r \mathrel{+}= -\frac{N_{\delta_a}}{N_{\delta_r}}\,\delta_a
+$$
+
+The stability margins in section 5.7 leave this link out.
+
 The washout filter passes fast oscillations and blocks the constant yaw rate of a turn.
 
 ## 5.4 Outer loops
@@ -200,9 +210,27 @@ so the height decays exponentially. The flight path lags behind this command, so
 more than the difference. The three aircraft touch down at 1.9 to 2.5 m/s. That is firm for an airliner,
 whose touchdowns are usually below about 1 m/s.
 
-**Course.** A heading correction in proportion to the distance from the centre line leads back to it.
+**Track.** On the ground plane the flight follows straight lines joined by arcs of 9 km radius: 8 km straight
+out, a turn, a line, a turn and 22 km straight in. Of the four ways to join the two turns by a line, the
+shortest is used (a Dubins path). With the distance $e$ to the right of the track, its direction $\chi$ and
+its curvature $\kappa$, the commanded bank angle is
+
+$$
+\phi_c = \arctan\frac{V}{g}\left(0.08\left(\chi - \frac{0.04}{V}\,e - \psi\right) + V\kappa\right)
+$$
+
+with $V$ in m/s, $e$ in m and the correction for $e$ limited to 40°. Around a straight line this gives
+$\ddot e + 0.08\,\dot e + 0.0032\,e = 0$, a return with a damping ratio of 0.71 at any speed.
+
+**Map.** The routes between airports use a flat map around the middle of the flight on which distances and
+directions from that point are exact (azimuthal equidistant projection). The distance between the airports
+is therefore the great-circle distance.
 
 ## 5.9 Flying by hand
+
+The flight simulator lets a pilot, the autopilot, or a pilot with a copilot who sets thrust and
+configuration fly the plan of section 5.8. The phase of the flight is followed in all cases, so the
+autopilot can take over anywhere.
 
 With *Hold the attitude* the stick works as in a fly-by-wire aircraft: it commands how fast pitch and
 bank change, up to 2.9°/s and 17°/s, and the loops of section 5.3 hold the attitude when it is released.
@@ -224,6 +252,9 @@ $$
 With *Hold the attitude* switched off the stick moves the surfaces directly, and the natural modes of
 [section 4.7](04-flight-dynamics.md#47-natural-modes) can be felt.
 
+On the ground the stick moves the elevator directly, but the pull fades out near 9° of pitch so that the
+tail does not strike. Pedals and stick turn the nose wheel and the rudder.
+
 What to look for in the pictures:
 
 - **Pulling up**: more suction on top of the wing, higher load factor, more stress at the wing root.
@@ -236,5 +267,7 @@ The charts compare the lift of the flight model with the lift of the computed fl
 
 ## 5.10 Limits
 
-There is no wind or gust, no sensor noise and no structural mode. Engine failure, a rejected take-off and
-a go-around are not covered. The control laws are textbook designs, not those of Boeing or Airbus.
+There is no wind or gust, no sensor noise and no structural mode. Engine failure and a rejected take-off are not covered.
+A pilot can go around, but the autopilot cannot. Between the airports the land is flat except for Mount
+Fuji, which is only scenery: nothing but the ground at sea level stops the aircraft. The routes do not
+follow published airways or procedures, and there is no air traffic control. The control laws are textbook designs, not those of Boeing or Airbus.

@@ -7,7 +7,7 @@
 //!
 //! Body axes: x forward, y to the right, z down. Angles are radians and units are SI.
 //! Positive elevator lowers the nose, positive aileron rolls right, positive rudder yaws left.
-//! The ground is flat, at sea level, and carries two runways that point north.
+//! The ground is flat, at sea level, and carries the runways at both ends of a flight.
 
 mod aero;
 mod atmosphere;
@@ -16,7 +16,9 @@ mod dynamics;
 mod gear;
 mod linear;
 mod mission;
+mod route;
 mod simulation;
+mod track;
 mod transfer;
 
 pub use aero::{AILERON_SPAN, AeroModel, Configuration, Derivatives};
@@ -25,6 +27,8 @@ pub use autopilot::{Autopilot, Gains, Guidance, Power, Targets, Vertical};
 pub use dynamics::{Airframe, Controls, GRAVITY, State, Trim};
 pub use gear::Gear;
 pub use linear::{Channel, LinearModel, Mode, ModeKind, StateSpace};
-pub use mission::{Mission, Phase, Plan, RUNWAY};
+pub use mission::{Advice, Mission, Phase, Plan, RUNWAY};
+pub use route::{Map, Route, Runway, Strip};
 pub use simulation::{ControlMode, Crash, FlightSim, Leg, Sample, Stick};
+pub use track::{Fix, Place, Track};
 pub use transfer::{Complex, Margins, TransferFunction};

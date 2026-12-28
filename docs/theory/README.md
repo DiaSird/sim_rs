@@ -20,7 +20,7 @@ flowchart LR
   D --> S[Structure]
   D --> C[Flight dynamics and control]
   D --> E[Engine cycle]
-  C -- "speed, angles, rotation, control surfaces (when flown by hand)" --> F
+  C -- "speed, angles, rotation, control surfaces (in the flight simulator)" --> F
   F -- pressure --> S
   F -- skin temperature --> K[Cabin air]
 ```

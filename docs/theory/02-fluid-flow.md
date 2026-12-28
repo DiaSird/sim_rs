@@ -176,7 +176,7 @@ $$
 
 ## 2.8 Following a flight
 
-When the aircraft is flown by hand ([section 5.9](05-flight-control.md#59-flying-by-hand)) the flow does
+In the flight simulator ([section 5.9](05-flight-control.md#59-flying-by-hand)) the flow does
 not start again for each new condition. About 20 times a second the flight passes on its Mach number,
 incidence, sideslip, rotation rates and control surface angles, and the solver continues from the
 present flow.
@@ -200,7 +200,9 @@ field lies 1.5 aircraft lengths away instead of 5.
 
 Limits: local time stepping makes the flow quasi-steady, so delays such as that of the downwash are not
 physical. Turned normals represent small deflections; fully extended flaps change far less than in
-reality. The free stream is limited to Mach 0.2 to 0.9, −8° to 16° incidence and 12° sideslip. The
+reality. At speeds below Mach 0.2, as on the
+runway, the flow is computed at Mach 0.2, while the loads on the structure use the true speed. The free
+stream is limited to Mach 0.2 to 0.9, −8° to 16° incidence and 12° sideslip. The
 landing gear and the spoilers are not part of the flow. The rotation moves the walls only: the
 centrifugal and Coriolis effects on the air are left out.
 

@@ -1,11 +1,13 @@
 //! A whole flight under automatic control, from one runway to another.
 
 use super::{
-    Airframe, Autopilot, Configuration, Controls, Guidance, Power, State, Vertical, atmosphere,
+    Airframe, Autopilot, Configuration, Controls, Fix, Guidance, Power, State, Track, Vertical,
+    atmosphere,
 };
+use glam::DVec2;
 use std::f64::consts::{PI, TAU};
 
-/// Length and width of both runways in m.
+/// Length and width in m of the runways of a flight straight to the north.
 pub const RUNWAY: (f64, f64) = (3000.0, 45.0);
 /// Touchdown aim point behind the threshold.
 const AIM: f64 = 300.0;
@@ -24,14 +26,28 @@ const FLARE_REST: f64 = 0.5;
 const MAX_CLIMB: f64 = 11.0;
 const MAX_SINK: f64 = 14.0;
 
-/// Where to fly. The aircraft starts at north 0 and flies north.
+/// Where to fly.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plan {
     /// Cruise altitude in m.
     pub altitude: f64,
     pub mach: f64,
-    /// From the start to the threshold of the destination in m.
-    pub distance: f64,
+    /// Ground track from the start to the threshold of the destination.
+    pub track: Track,
+}
+
+/// What the flight plan asks for at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Advice {
+    pub fix: Fix,
+    /// Distance along the track to the threshold of the destination in m.
+    pub to_go: f64,
+    /// Airspeed in m/s.
+    pub speed: f64,
+    /// Altitude of the centre of gravity in m.
+    pub altitude: f64,
+    /// Bank angle that leads back to the track, in radians.
+    pub bank: f64,
 }
 
 impl Plan {
@@ -119,15 +135,67 @@ impl Mission {
         1.08 * plane.stall_speed(TAKEOFF_FLAPS)
     }
 
-    /// Distance to the aim point on the destination runway.
-    fn to_go(self, x: &State) -> f64 {
-        self.plan.distance + AIM - x.north()
+    fn fix(self, x: &State) -> Fix {
+        self.plan.track.fix(DVec2::new(x.east(), x.north()))
     }
 
-    fn update_phase(&mut self, plane: &Airframe, x: &State, now: &Controls) {
+    /// Distance to the aim point on the destination runway.
+    fn to_go(self, x: &State) -> f64 {
+        self.plan.track.distance + AIM - self.fix(x).along
+    }
+
+    /// Bank that keeps the aircraft on the track or leads it back.
+    fn bank(x: &State, fix: &Fix) -> f64 {
+        // The correction makes the return well damped at any speed.
+        let back = (-0.04 * fix.offset / x.airspeed().max(70.0)).clamp(-0.7, 0.7);
+        Autopilot::bank_along(x, fix.course + back, fix.curvature)
+    }
+
+    /// What a pilot should aim for.
+    pub fn advice(&self, plane: &Airframe, x: &State) -> Advice {
+        let fix = self.fix(x);
+        let to_go = self.plan.track.distance - fix.along;
+        let standing = plane.gear.standing_height();
+        let path = descent_path((to_go + AIM).max(0.0)).0 + standing;
+        let altitude = match self.phase {
+            Phase::TakeoffRoll | Phase::Rollout | Phase::Stopped => standing,
+            _ => self.plan.altitude.min(path),
+        };
+        Advice {
+            fix,
+            to_go,
+            speed: self.speed(plane, x),
+            altitude,
+            bank: Self::bank(x, &fix),
+        }
+    }
+
+    /// Planned altitude of the centre of gravity at a distance along the track, without the climb.
+    pub fn path_height(&self, along: f64) -> f64 {
+        let to_go = (self.plan.track.distance + AIM - along).max(0.0);
+        self.plan.altitude.min(descent_path(to_go).0)
+    }
+
+    /// Goes on from the present attitude.
+    pub(super) fn resume(&mut self, x: &State) {
+        self.pitch = x.pitch();
+    }
+
+    pub(super) fn power(&self, plane: &Airframe, x: &State) -> Power {
+        let height = x.altitude() - plane.gear.standing_height();
+        match self.phase {
+            Phase::TakeoffRoll | Phase::Rotation => Power::Fixed(1.0),
+            Phase::Flare if height < 6.0 => Power::Fixed(0.03),
+            Phase::Rollout | Phase::Stopped => Power::Fixed(0.0),
+            _ => Power::Speed(self.speed(plane, x)),
+        }
+    }
+
+    pub(super) fn update_phase(&mut self, plane: &Airframe, x: &State, now: &Controls) {
         let height = x.altitude() - plane.gear.standing_height();
         let to_go = self.to_go(x);
-        let sinking = descent_path(to_go).0 < x.altitude() && to_go < 1.1 * self.plan.distance;
+        let sinking =
+            descent_path(to_go).0 < x.altitude() && to_go < 1.1 * self.plan.track.distance;
         let next = match self.phase {
             Phase::TakeoffRoll => x.airspeed() >= Self::rotation_speed(plane),
             Phase::Rotation => height > 12.0,
@@ -144,6 +212,11 @@ impl Mission {
             Phase::Rollout => x.airspeed() < 0.6,
             Phase::Stopped => false,
         };
+        if self.phase == Phase::Rollout && height > 30.0 {
+            // The pilot goes around.
+            self.phase = Phase::Climb;
+            return;
+        }
         if next {
             self.phase = Phase::ALL[self.phase as usize + 1];
             self.pitch = x.pitch();
@@ -192,7 +265,7 @@ impl Mission {
         }
     }
 
-    fn configuration(&self, plane: &Airframe, x: &State) -> Configuration {
+    pub(super) fn configuration(&self, plane: &Airframe, x: &State) -> Configuration {
         let landed = self.phase >= Phase::Rollout;
         let gear = match self.phase {
             Phase::TakeoffRoll | Phase::Rotation => 1.0,
@@ -219,24 +292,21 @@ impl Mission {
         dt: f64,
     ) -> Controls {
         self.update_phase(plane, x, now);
-        // Runway course with a correction towards the centre line.
-        let course = (-0.0006 * x.east()).clamp(-0.35, 0.35);
+        let fix = self.fix(x);
         let mut guidance = Guidance {
             vertical: Vertical::Pitch(self.pitch),
-            bank: Autopilot::bank_towards(x, course),
-            power: Power::Speed(self.speed(plane, x)),
+            bank: Self::bank(x, &fix),
+            power: self.power(plane, x),
         };
         let configuration = self.configuration(plane, x);
         match self.phase {
             Phase::TakeoffRoll => {
                 autopilot.restart(x);
-                guidance.power = Power::Fixed(1.0);
             }
             Phase::Rotation => {
                 self.pitch = ROTATION.1.mul_add(dt, self.pitch).min(ROTATION.0);
                 guidance.vertical = Vertical::Pitch(self.pitch);
                 guidance.bank = 0.0;
-                guidance.power = Power::Fixed(1.0);
             }
             Phase::Climb | Phase::Cruise => {
                 let wanted = 0.08 * (self.plan.altitude - x.altitude());
@@ -258,15 +328,11 @@ impl Mission {
                 let climb = 2.0_f64.mul_add(wanted - x.climb_rate(), wanted);
                 guidance.vertical = Vertical::Climb(climb);
                 guidance.bank *= 0.5;
-                if height < 6.0 {
-                    guidance.power = Power::Fixed(0.03);
-                }
             }
             Phase::Rollout | Phase::Stopped => {
                 self.pitch = (-0.5 * ROTATION.1).mul_add(dt, self.pitch).max(0.0);
                 guidance.vertical = Vertical::Pitch(self.pitch);
                 guidance.bank = 0.0;
-                guidance.power = Power::Fixed(0.0);
             }
         }
         let mut controls = autopilot.fly(plane, x, &guidance, dt);
@@ -277,7 +343,7 @@ impl Mission {
         );
         if rolling {
             // Steer along the centre line with the rudder and the nose wheel.
-            let wanted = (-0.01 * x.east()).clamp(-0.1, 0.1);
+            let wanted = fix.course + (-0.01 * fix.offset).clamp(-0.1, 0.1);
             let error = (x.heading() - wanted + PI).rem_euclid(TAU) - PI;
             controls.rudder = 2.0_f64.mul_add(error, 1.5 * x.rates()[2]).clamp(-0.4, 0.4);
         }

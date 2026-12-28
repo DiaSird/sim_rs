@@ -40,7 +40,7 @@ impl Scale {
 fn scale(look: Look, mach: f32, stress_top: f32) -> Scale {
     let heat = 0.2 * mach * mach;
     let (range, change) = match look.shown {
-        Shown::Pressure => ((-1.2, 1.0), 0.4),
+        Shown::Paint | Shown::Pressure => ((-1.2, 1.0), 0.4),
         Shown::Speed => ((0.0, 1.6 * mach), 0.2),
         Shown::Temperature => ((1.0 - heat, 1.0 + heat), 0.3 * heat),
         Shown::Stress => ((0.0, stress_top), 0.3 * stress_top),
@@ -77,7 +77,7 @@ impl PilotPage {
     ) -> Mesh {
         let mut mesh = aircraft_mesh(plane, spec, &now.controls.deflection());
         let select = |s: &sim_core::fluid::SurfaceState| match self.look.shown {
-            Shown::Pressure | Shown::Stress => s.cp.clone(),
+            Shown::Paint | Shown::Pressure | Shown::Stress => s.cp.clone(),
             Shown::Speed => s.speed.clone(),
             Shown::Temperature => s.temperature.clone(),
         };
@@ -146,7 +146,8 @@ impl PilotPage {
             .and_then(|f| self.stressed_body(f, &scale));
         let waiting = self.look.shown == Shown::Stress && stressed.is_none();
         let (body, mut lines) = stressed.unwrap_or_else(|| {
-            let flow = flow.as_deref().filter(|_| !waiting);
+            let paint = self.look.shown == Shown::Paint;
+            let flow = flow.as_deref().filter(|_| !waiting && !paint);
             let body = self.flow_body(plane, spec, &now, flow, &scale);
             (body, Mesh::default())
         });
@@ -184,13 +185,18 @@ impl PilotPage {
         let extras = Extras {
             slice,
             lines,
-            destination: None,
+            world: &self.world,
+            mission: sim.mission(),
         };
         let Some(view) = &mut self.view else { return };
         let shown = chase::show(view, ui, spec, &sim.plane, body, &now, extras, height);
         let Some(shown) = shown else { return };
         let painter = ui.painter_at(shown.rect);
         instruments(&painter, tr, shown.rect, &now);
+        self.navigation(&painter, tr, shown.rect);
+        if self.look.shown == Shown::Paint {
+            return;
+        }
         let (title, ends) = legend(self.look, &now, scale.range);
         let title = if scale.change {
             tr.fill("pilot.change_of", &[("value", tr.t(title).to_owned())])
@@ -205,10 +211,15 @@ impl PilotPage {
             }
         });
         if scale.change || waiting {
-            let ready = live.is_some_and(|l| l.reference.is_some());
-            if !ready {
-                let at = shown.rect.center_top() + vec2(0.0, 12.0);
-                label(&painter, at, Align2::CENTER_TOP, tr.t("pilot.starting"));
+            let known = self.live.as_ref().is_some_and(|l| l.reference.is_some());
+            if !known {
+                let at = shown.rect.left_bottom() + vec2(12.0, -64.0);
+                label(
+                    &painter,
+                    at,
+                    Align2::LEFT_BOTTOM,
+                    tr.t("pilot.no_reference"),
+                );
             }
         }
     }
@@ -218,7 +229,7 @@ impl PilotPage {
 fn legend(look: Look, now: &Sample, (lo, hi): (f32, f32)) -> (&'static str, [String; 2]) {
     let air = atmosphere(now.state.altitude());
     let (title, factor, offset, digits) = match look.shown {
-        Shown::Pressure => ("legend.pressure", 1.0, 0.0, 1),
+        Shown::Paint | Shown::Pressure => ("legend.pressure", 1.0, 0.0, 1),
         Shown::Speed => ("legend.speed", air.sound_speed as f32, 0.0, 0),
         Shown::Temperature => {
             let offset = if look.change { 0.0 } else { -273.15 };

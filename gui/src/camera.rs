@@ -11,6 +11,8 @@ pub struct OrbitCamera {
     pub distance: f32,
     pub yaw: f32,
     pub pitch: f32,
+    /// Nearest and farthest visible distance as multiples of the distance to the target.
+    pub depth: [f32; 2],
 }
 
 impl OrbitCamera {
@@ -26,6 +28,7 @@ impl OrbitCamera {
             distance: 1.0,
             yaw,
             pitch,
+            depth: [0.01, 400.0],
         };
         let (right, up) = camera.screen_axes();
         let outward = camera.outward();
@@ -96,8 +99,8 @@ impl OrbitCamera {
         Mat4::perspective_rh(
             fov,
             aspect.max(0.05),
-            self.distance * 0.01,
-            self.distance * 400.0,
+            self.distance * self.depth[0],
+            self.distance * self.depth[1],
         ) * Mat4::look_at_rh(self.eye(), self.target, Vec3::Z)
     }
 }

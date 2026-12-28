@@ -36,6 +36,8 @@ pub struct Live {
     /// Flow step of the last stress analysis asked for, and the result known at that time.
     asked: Option<(u64, usize)>,
     pub reference: Option<Reference>,
+    /// Flow step from which the flow counts as settled.
+    steady: u64,
 }
 
 fn address(field: Option<&Arc<StressField>>) -> usize {
@@ -53,6 +55,7 @@ impl Live {
             steered: Instant::now(),
             asked: None,
             reference: None,
+            steady: STEADY,
         }
     }
 
@@ -65,6 +68,7 @@ impl Live {
         self.id += 1;
         self.asked = None;
         self.reference = None;
+        self.steady = STEADY;
         self.sim.send(Command::SetSlice(slice));
         self.sim.send(Command::Configure {
             id: self.id,
@@ -98,8 +102,20 @@ impl Live {
         result.outcome.ok()
     }
 
+    /// Whether both the flow and the stress have settled.
+    pub fn settled(&self) -> bool {
+        self.stress().is_some() && self.flow().is_some_and(|f| f.step >= self.steady)
+    }
+
+    /// The flight has jumped to another condition, so the flow has to settle again.
+    pub fn disturb(&mut self) {
+        self.steady = self.flow().map_or(0, |f| f.step) + STEADY;
+    }
+
     /// Passes the present flight condition on to the flow, and the latest flow to the structure.
-    pub fn follow(&mut self, now: &Sample) {
+    ///
+    /// The first settled flow in `level` flight becomes the reference.
+    pub fn follow(&mut self, now: &Sample, level: bool) {
         if self.steered.elapsed() >= STEER {
             self.steered = Instant::now();
             let maneuver = Maneuver::new(&now.state, &now.controls);
@@ -131,7 +147,7 @@ impl Live {
             });
             self.asked = Some((flow.step, known));
         }
-        if self.reference.is_none() && flow.step >= STEADY {
+        if self.reference.is_none() && level && flow.step >= self.steady {
             self.set_reference();
         }
     }

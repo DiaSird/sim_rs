@@ -13,13 +13,14 @@ use crate::render::diagram::tube;
 use crate::render::mesh::Mesh;
 use crate::render::viewport::{Projection, Scene, Viewport};
 use crate::render::{Layer, Look, light};
+use crate::world::World;
 use bytemuck::Zeroable as _;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, vec2};
 use eframe::egui_wgpu::RenderState;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use scenes::{GAIN, Path, Plane, Relief, aircraft_mesh, path, small_aircraft, turned};
 use sim_core::aircraft::AircraftSpec;
-use sim_core::flight::{ControlMode, FlightSim, Mode, Sample, TransferFunction};
+use sim_core::flight::{FlightSim, Mode, Sample, TransferFunction};
 use sim_core::geometry::Deflection;
 use std::collections::VecDeque;
 use std::f32::consts::FRAC_PI_2;
@@ -186,13 +187,12 @@ impl FlightView {
     ) {
         let Some(plane) = &self.plane else { return };
         let now = sim.sample();
+        let world = World::straight(sim.mission().map(|m| m.plan.track.distance));
         let extras = Extras {
             slice: Mesh::default(),
             lines: Mesh::default(),
-            destination: match &sim.mode {
-                ControlMode::Mission(m) => Some(m.plan.distance),
-                _ => None,
-            },
+            world: &world,
+            mission: None,
         };
         let body = aircraft_mesh(plane, spec, &now.controls.deflection());
         let view = &mut self.view;
@@ -347,7 +347,10 @@ pub fn instruments(painter: &egui::Painter, tr: &Translator, rect: egui::Rect, n
         ("hud.speed", format!("{:.0}", s.airspeed())),
         ("hud.altitude", format!("{:.0}", s.altitude())),
         ("hud.climb", one(s.climb_rate())),
-        ("hud.heading", format!("{:.0}", s.heading().to_degrees())),
+        (
+            "hud.heading",
+            format!("{:.0}", s.heading().to_degrees().rem_euclid(360.0)),
+        ),
         ("hud.load", format!("{:.2}", now.load_factor)),
         ("hud.alpha", one(s.alpha().to_degrees())),
     ];

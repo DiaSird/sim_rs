@@ -60,6 +60,9 @@ pub struct Gains {
     pub roll_rate: f64,
     /// Rudder per washed-out yaw rate.
     pub yaw_rate: f64,
+    /// Rudder per aileron that cancels the adverse yaw. Without it the sideslip at low speed
+    /// would hold up the wing that the ailerons should lower.
+    pub coordination: f64,
 }
 
 impl Gains {
@@ -105,6 +108,7 @@ impl Gains {
             roll,
             roll_rate,
             yaw_rate,
+            coordination: -lat.b[2][0] / nd,
         }
     }
 
@@ -168,10 +172,21 @@ impl Autopilot {
 
     /// Bank that turns towards a heading, as in a coordinated turn.
     pub fn bank_towards(x: &State, heading: f64) -> f64 {
+        Self::bank_along(x, heading, 0.0)
+    }
+
+    /// Bank that follows a curve with the direction `heading` and its change per metre.
+    pub fn bank_along(x: &State, heading: f64, curvature: f64) -> f64 {
         let error = (heading - x.heading() + PI).rem_euclid(TAU) - PI;
-        (0.08 * error * x.airspeed() / super::dynamics::GRAVITY)
+        let rate = 0.08_f64.mul_add(error, x.airspeed() * curvature);
+        (rate * x.airspeed() / super::dynamics::GRAVITY)
             .atan()
             .clamp(-MAX_BANK, MAX_BANK)
+    }
+
+    /// The flight condition that the gains belong to.
+    pub const fn trim(&self) -> &Trim {
+        &self.trim
     }
 
     /// Elevator that holds the trimmed attitude without any feedback.
@@ -235,14 +250,17 @@ impl Autopilot {
         let aileron = g.roll.mul_add(to.bank - x.roll(), -g.roll_rate * p);
 
         self.slow_yaw_rate += (r - self.slow_yaw_rate) * dt / WASHOUT;
-        let rudder = g.yaw_rate * (r - self.slow_yaw_rate);
+        let rudder = g
+            .yaw_rate
+            .mul_add(r - self.slow_yaw_rate, g.coordination * aileron);
 
         let limit = plane.max_thrust(x.altitude());
         let wanted_speed = match to.power {
             Power::Speed(v) => v,
             Power::Fixed(share) => {
                 let thrust = share * limit;
-                self.thrust_bias = thrust;
+                // The speed hold starts from level flight. From full thrust it would overshoot.
+                self.thrust_bias = self.trim.controls.thrust;
                 return Controls {
                     elevator,
                     aileron,

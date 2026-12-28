@@ -1,4 +1,5 @@
 use super::autopilot::ACTUATOR_LAG;
+use super::dynamics::at;
 use super::{
     Airframe, Autopilot, Configuration, Controls, Guidance, LinearModel, Mission, Phase, Plan,
     Power, State, Targets, Trim, Vertical, atmosphere,
@@ -55,7 +56,14 @@ pub struct Stick {
     /// The stick asks for a rate and the control law holds the attitude reached. Otherwise it
     /// moves the surfaces directly.
     pub assisted: bool,
+    /// The flight plan sets thrust, flaps, landing gear and brakes.
+    pub copilot: bool,
 }
+
+/// Rudder per full pedal and per yaw rate while an assisted pilot rolls on the ground.
+const GROUND_STEERING: [f64; 2] = [0.35, 1.5];
+/// Elevator for the full stick, and the pitch attitude at which it fades out on the ground.
+const GROUND_ELEVATOR: [f64; 2] = [0.18, 0.16];
 
 /// Why a flight ended early.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +89,8 @@ pub struct Sample {
 pub struct FlightSim {
     pub plane: Airframe,
     pub mode: ControlMode,
+    /// Progress of a flight between runways, whoever flies.
+    mission: Option<Mission>,
     trim: Trim,
     state: State,
     /// Actual positions, behind the commands by the actuator and engine lags.
@@ -109,6 +119,7 @@ impl FlightSim {
                 heading: 0.0,
                 mach,
             }),
+            mission: None,
             autopilot: Autopilot::new(&plane, trim),
             state: trim.state,
             controls: trim.controls,
@@ -136,9 +147,15 @@ impl FlightSim {
         let mach = speed / atmosphere(100.0).sound_speed;
         let trim = plane.trim_with(100.0, mach, shape)?;
         let mut state = State([0.0; 12]);
-        state.0[super::dynamics::at::ALTITUDE] = plane.gear.standing_height();
+        let start = plan.track.at(0.0);
+        state.0[at::ALTITUDE] = plane.gear.standing_height();
+        state.0[at::EAST] = start.position.x;
+        state.0[at::NORTH] = start.position.y;
+        state.0[at::PSI] = start.heading;
+        let mission = Mission::new(plan);
         Some(Self {
-            mode: ControlMode::Mission(Mission::new(plan)),
+            mode: ControlMode::Mission(mission),
+            mission: Some(mission),
             autopilot: Autopilot::new(&plane, trim),
             state,
             controls: Controls {
@@ -157,12 +174,45 @@ impl FlightSim {
         })
     }
 
-    /// Part of the flight, if a mission is being flown.
-    pub const fn phase(&self) -> Option<Phase> {
+    /// The flight from runway to runway, if the plan or a pilot is flying one.
+    pub const fn mission(&self) -> Option<&Mission> {
         match &self.mode {
-            ControlMode::Mission(m) => Some(m.phase),
+            ControlMode::Mission(_) | ControlMode::Pilot(_) => self.mission.as_ref(),
             _ => None,
         }
+    }
+
+    pub fn phase(&self) -> Option<Phase> {
+        self.mission().map(|m| m.phase)
+    }
+
+    /// Lets the flight plan fly on from the present state. Returns whether it can, which is not
+    /// the case in the air beyond the threshold of the destination.
+    pub fn engage(&mut self) -> bool {
+        let Some(mut mission) = self.mission else {
+            return false;
+        };
+        if matches!(self.mode, ControlMode::Mission(_)) {
+            return true;
+        }
+        let passed = mission.advice(&self.plane, &self.state).to_go < 0.0;
+        if passed && !self.on_ground {
+            return false;
+        }
+        mission.resume(&self.state);
+        self.autopilot.restart(&self.state);
+        self.mode = ControlMode::Mission(mission);
+        true
+    }
+
+    /// Whether a main wheel touches the ground.
+    pub const fn on_ground(&self) -> bool {
+        self.on_ground
+    }
+
+    /// Linear model about the condition for which the gains were last designed.
+    pub fn present_model(&self) -> LinearModel {
+        LinearModel::new(&self.plane, self.autopilot.trim())
     }
 
     pub const fn crash(&self) -> Option<Crash> {
@@ -226,8 +276,29 @@ impl FlightSim {
         let x = &self.state;
         let limit = |v: f64| v.clamp(-1.0, 1.0);
         let (pitch, roll, yaw) = (limit(stick.pitch), limit(stick.roll), limit(stick.yaw));
-        let share = stick.throttle.clamp(0.0, 1.0);
-        let mut controls = if stick.assisted {
+        let copilot = self.mission.filter(|_| stick.copilot);
+        let power = copilot.map_or_else(
+            || Power::Fixed(limit(stick.throttle)),
+            |m| m.power(&self.plane, x),
+        );
+        let mut controls = if stick.assisted && self.on_ground {
+            self.autopilot.restart(x);
+            self.held = None;
+            let guidance = Guidance {
+                vertical: Vertical::Pitch(x.pitch()),
+                bank: 0.0,
+                power,
+            };
+            let mut controls = self.autopilot.fly(&self.plane, x, &guidance, STEP);
+            // The tail must not strike the runway.
+            let room = ((GROUND_ELEVATOR[1] - x.pitch()) / 0.05).clamp(0.0, 1.0);
+            let pull = if pitch > 0.0 { pitch * room } else { pitch };
+            controls.elevator =
+                GROUND_ELEVATOR[0].mul_add(-pull, self.autopilot.neutral_elevator());
+            let turn = limit(0.5_f64.mul_add(roll, yaw));
+            controls.rudder = GROUND_STEERING[1].mul_add(x.rates()[2], -GROUND_STEERING[0] * turn);
+            controls
+        } else if stick.assisted {
             let [held_pitch, held_bank] = self.held.unwrap_or_else(|| [x.pitch(), x.roll()]);
             // The target stays near the attitude, or it would run away while the wing stalls.
             let held_pitch = (STICK_RATE[0] * pitch)
@@ -243,28 +314,45 @@ impl FlightSim {
             let guidance = Guidance {
                 vertical: Vertical::Pitch(held_pitch),
                 bank: held_bank,
-                power: Power::Fixed(share),
+                power,
             };
             let mut controls = self.autopilot.fly(&self.plane, x, &guidance, STEP);
             controls.elevator += self.plane.elevator_for_rate(x, STICK_RATE[0] * pitch);
             // Without this the bank would trail the stick by about two seconds.
-            controls.aileron += self
-                .autopilot
-                .gains
+            let g = &self.autopilot.gains;
+            let more = g
                 .roll_rate
                 .mul_add(roll_rate, self.plane.aileron_for_rate(x, roll_rate));
+            controls.aileron += more;
+            controls.rudder = g.coordination.mul_add(more, controls.rudder);
             controls
         } else {
             self.held = None;
+            let guidance = Guidance {
+                vertical: Vertical::Pitch(x.pitch()),
+                bank: 0.0,
+                power,
+            };
+            let thrust = self.autopilot.fly(&self.plane, x, &guidance, STEP).thrust;
             Controls {
                 elevator: 0.12_f64.mul_add(-pitch, self.trim.controls.elevator),
                 aileron: 0.2 * roll,
-                thrust: share * self.plane.max_thrust(x.altitude()),
+                thrust,
                 ..Controls::default()
             }
         };
-        controls.rudder = 0.15_f64.mul_add(-yaw, controls.rudder);
+        if !(stick.assisted && self.on_ground) {
+            controls.rudder = 0.15_f64.mul_add(-yaw, controls.rudder);
+        }
         controls.configuration = stick.configuration;
+        if let Some(mission) = copilot {
+            let shape = mission.configuration(&self.plane, x);
+            controls.configuration = Configuration {
+                spoilers: shape.spoilers.max(stick.configuration.spoilers),
+                brakes: shape.brakes.max(stick.configuration.brakes),
+                ..shape
+            };
+        }
         controls
     }
 
@@ -301,9 +389,15 @@ impl FlightSim {
                     STEP,
                 );
                 self.mode = ControlMode::Mission(mission);
+                self.mission = Some(mission);
                 command
             }
-            ControlMode::Pilot(stick) => self.pilot(&stick),
+            ControlMode::Pilot(stick) => {
+                if let Some(mission) = &mut self.mission {
+                    mission.update_phase(&self.plane, &self.state, &self.controls);
+                }
+                self.pilot(&stick)
+            }
             ControlMode::Manual(offset) => Controls {
                 elevator: self.trim.controls.elevator + offset.elevator,
                 aileron: offset.aileron,
@@ -368,6 +462,7 @@ impl FlightSim {
 mod tests {
     use super::*;
     use crate::aircraft::Catalog;
+    use crate::flight::{Route, Track};
     use std::f64::consts::PI;
 
     fn fly(sim: &mut FlightSim, seconds: usize) -> Vec<Sample> {
@@ -500,7 +595,7 @@ mod tests {
                 let plan = Plan {
                     altitude,
                     mach,
-                    distance: Plan::shortest(altitude) + extra,
+                    track: Track::straight(Plan::shortest(altitude) + extra),
                 };
                 let mut sim = FlightSim::on_runway(&spec, plan).unwrap();
                 let mut phases = vec![Phase::TakeoffRoll];
@@ -533,7 +628,7 @@ mod tests {
                     assert!((0.4..most).contains(&s.load_factor), "{phase:?} {s:?}");
                 }
                 let end = sim.sample().state;
-                let along = end.north() - plan.distance;
+                let along = end.north() - plan.track.distance;
                 let sink = sim.touchdown().unwrap();
                 println!(
                     "touchdown {sink:.2} m/s, stop at {along:.0} m, {:.2} m",
@@ -548,6 +643,125 @@ mod tests {
                 assert!(end.east().abs() < 5.0);
             }
         }
+    }
+
+    #[test]
+    fn flights_between_airports_stay_on_their_track() {
+        for spec in Catalog::load(None).aircraft {
+            for route in Route::ALL {
+                let plan = route.plan();
+                let mut sim = FlightSim::on_runway(&spec, plan).unwrap();
+                let (mut top, mut cruise, mut along) = (0.0_f64, 0.0, 0.0);
+                while sim.phase() != Some(Phase::Stopped) && sim.time() < 9000.0 {
+                    sim.advance(0.5);
+                    let s = sim.sample();
+                    let advice = sim.mission().unwrap().advice(&sim.plane, &s.state);
+                    let where_ = (&spec.id, route.id, sim.phase(), s.time);
+                    assert_eq!(sim.crash(), None, "{where_:?}");
+                    assert!(advice.fix.offset.abs() < 400.0, "{where_:?} {advice:?}");
+                    assert!(advice.fix.along >= along - 1.0, "{where_:?}");
+                    along = advice.fix.along;
+                    top = top.max(s.state.altitude());
+                    if sim.phase() == Some(Phase::Cruise) {
+                        cruise += 0.5;
+                    }
+                    if sim.phase() >= Some(Phase::Flare) {
+                        assert!(advice.fix.offset.abs() < 8.0, "{where_:?} {advice:?}");
+                    }
+                }
+                let stop = along - plan.track.distance;
+                println!(
+                    "{} {} {:.0} km, {:.0} min, cruise {:.0} min, top {top:.0} m, stop {stop:.0} m, {:.1} m/s",
+                    spec.id,
+                    route.id,
+                    plan.track.distance / 1000.0,
+                    sim.time() / 60.0,
+                    cruise / 60.0,
+                    sim.touchdown().unwrap()
+                );
+                assert_eq!(sim.phase(), Some(Phase::Stopped));
+                assert!(
+                    (400.0..route.runways()[1].length - 200.0).contains(&stop),
+                    "{stop}"
+                );
+                assert!(
+                    cruise > 60.0 && (top - route.altitude).abs() < 60.0,
+                    "{top} {cruise}"
+                );
+            }
+        }
+    }
+
+    /// A simple pilot, who looks only at the instruments and moves only the stick.
+    #[test]
+    fn a_pilot_can_fly_the_whole_way_by_hand() {
+        for spec in Catalog::load(None).aircraft {
+            let plan = Plan {
+                altitude: 3000.0,
+                mach: 0.5,
+                track: Track::straight(Plan::shortest(3000.0)),
+            };
+            let mut sim = FlightSim::on_runway(&spec, plan).unwrap();
+            while sim.phase() != Some(Phase::Stopped) && sim.time() < 3000.0 {
+                let x = sim.sample().state;
+                let mission = *sim.mission().unwrap();
+                let advice = mission.advice(&sim.plane, &x);
+                let height = x.altitude() - sim.plane.gear.standing_height();
+                let climb = match mission.phase {
+                    Phase::Flare => -0.5 - height / 5.0,
+                    Phase::Descent | Phase::Approach => {
+                        0.1_f64.mul_add(advice.altitude - x.altitude(), -0.0524 * x.airspeed())
+                    }
+                    _ => 0.08 * (advice.altitude - x.altitude()),
+                };
+                let path = (climb.clamp(-14.0, 9.0) - x.climb_rate()) / x.airspeed().max(60.0);
+                let pitch = match mission.phase {
+                    Phase::TakeoffRoll | Phase::Rollout => 0.0,
+                    Phase::Rotation => 0.6,
+                    _ => (8.0 * path).clamp(-0.7, 0.7),
+                };
+                sim.mode = ControlMode::Pilot(Stick {
+                    pitch,
+                    roll: (2.0 * (advice.bank - x.roll())).clamp(-1.0, 1.0),
+                    assisted: true,
+                    copilot: true,
+                    ..Stick::default()
+                });
+                sim.advance(0.05);
+                let place = (&spec.id, mission.phase, sim.time(), x);
+                assert_eq!(sim.crash(), None, "{place:?}");
+            }
+            println!("{} touchdown {:?}", spec.id, sim.touchdown());
+            assert_eq!(sim.phase(), Some(Phase::Stopped), "{}", spec.id);
+        }
+    }
+
+    #[test]
+    fn autopilot_takes_over_in_flight_and_hands_back() {
+        let spec = &Catalog::load(None).aircraft[0];
+        let mut sim = FlightSim::on_runway(spec, Route::ALL[1].plan()).unwrap();
+        while sim.phase() != Some(Phase::Climb) || sim.sample().state.altitude() < 2000.0 {
+            sim.advance(1.0);
+        }
+        let stick = Stick {
+            roll: 0.5,
+            throttle: 0.7,
+            assisted: true,
+            ..Stick::default()
+        };
+        sim.mode = ControlMode::Pilot(stick);
+        sim.advance(3.0);
+        sim.mode = ControlMode::Pilot(Stick { roll: 0.0, ..stick });
+        sim.advance(30.0);
+        let advice = |sim: &FlightSim| {
+            let x = sim.sample().state;
+            sim.mission().unwrap().advice(&sim.plane, &x)
+        };
+        assert!(advice(&sim).fix.offset.abs() > 500.0);
+        assert!(sim.engage());
+        sim.advance(400.0);
+        assert!(advice(&sim).fix.offset.abs() < 100.0);
+        assert_eq!(sim.crash(), None);
     }
 
     #[test]

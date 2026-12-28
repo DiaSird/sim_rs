@@ -15,6 +15,7 @@ mod render;
 mod style;
 mod theory;
 mod theory_view;
+mod world;
 
 use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
 use eframe::{egui, wgpu};

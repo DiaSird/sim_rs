@@ -12,7 +12,7 @@ use eframe::egui_wgpu::RenderState;
 use history::History;
 use sim_core::aircraft::AircraftSpec;
 use sim_core::flight::{
-    Channel, ControlMode, Controls, Crash, FlightSim, Leg, Phase, Plan, Sample, Targets,
+    Channel, ControlMode, Controls, Crash, FlightSim, Leg, Phase, Plan, Sample, Targets, Track,
 };
 
 /// Seconds between recorded samples at first.
@@ -94,7 +94,9 @@ impl FlightPage {
             let plan = Plan {
                 altitude,
                 mach: self.start_mach,
-                distance: 1000.0_f64.mul_add(self.cruise_km, Plan::shortest(altitude)),
+                track: Track::straight(
+                    1000.0_f64.mul_add(self.cruise_km, Plan::shortest(altitude)),
+                ),
             };
             FlightSim::on_runway(spec, plan)
         } else {
@@ -405,7 +407,7 @@ impl FlightPage {
         ui.add_space(4.0);
         let c = &now.controls.configuration;
         let percent = |v: f64| format!("{:.0} %", 100.0 * v);
-        let to_go = (mission.plan.distance - now.state.north()) / 1000.0;
+        let to_go = (mission.plan.track.distance - now.state.north()) / 1000.0;
         egui::Grid::new("mission").num_columns(2).show(ui, |ui| {
             for (key, value) in [
                 ("flight.to_go", format!("{to_go:.1} km")),
@@ -491,43 +493,7 @@ impl FlightPage {
     fn theory(&mut self, ui: &mut egui::Ui, tr: &Translator) {
         ui.heading(tr.t("theory.title"));
         let Some(theory) = &self.theory else { return };
-        ui.strong(tr.t("theory.modes"));
-        egui::Grid::new("modes").striped(true).show(ui, |ui| {
-            for m in &theory.modes {
-                ui.label(tr.t(mode_key(m.kind)));
-                let two = |v: f64| {
-                    if v.abs() < 0.1 {
-                        format!("{v:.3}")
-                    } else {
-                        format!("{v:.2}")
-                    }
-                };
-                if m.pole.im > 1e-6 {
-                    ui.label(tr.fill("theory.frequency", &[("value", two(m.frequency()))]));
-                    ui.label(tr.fill("theory.damping", &[("value", two(m.damping()))]));
-                } else {
-                    let seconds = format!("{:.1}", -1.0 / m.pole.re);
-                    ui.label(tr.fill("theory.time_constant", &[("value", seconds)]));
-                }
-                ui.end_row();
-            }
-        });
-        ui.add_space(8.0);
-        ui.strong(tr.t("theory.margins"));
-        for (key, m) in [
-            ("theory.pitch_loop", &theory.pitch),
-            ("theory.roll_loop", &theory.roll),
-        ] {
-            let gain = if m.gain_db.is_finite() {
-                format!("{:.0}", m.gain_db)
-            } else {
-                "∞".into()
-            };
-            ui.label(tr.fill(
-                key,
-                &[("gain", gain), ("phase", format!("{:.0}", m.phase_deg))],
-            ));
-        }
+        linear_summary(ui, tr, theory);
         ui.add_space(8.0);
         ui.strong(tr.t("theory.transfer"));
         let mut channel = self.channel;
@@ -554,6 +520,47 @@ impl FlightPage {
     }
 }
 
+/// Natural motions, and how much the control loops can bear.
+pub fn linear_summary(ui: &mut egui::Ui, tr: &Translator, theory: &Theory) {
+    ui.strong(tr.t("theory.modes"));
+    egui::Grid::new("modes").striped(true).show(ui, |ui| {
+        for m in &theory.modes {
+            ui.label(tr.t(mode_key(m.kind)));
+            let two = |v: f64| {
+                if v.abs() < 0.1 {
+                    format!("{v:.3}")
+                } else {
+                    format!("{v:.2}")
+                }
+            };
+            if m.pole.im > 1e-6 {
+                ui.label(tr.fill("theory.frequency", &[("value", two(m.frequency()))]));
+                ui.label(tr.fill("theory.damping", &[("value", two(m.damping()))]));
+            } else {
+                let seconds = format!("{:.1}", -1.0 / m.pole.re);
+                ui.label(tr.fill("theory.time_constant", &[("value", seconds)]));
+            }
+            ui.end_row();
+        }
+    });
+    ui.add_space(8.0);
+    ui.strong(tr.t("theory.margins"));
+    for (key, m) in [
+        ("theory.pitch_loop", &theory.pitch),
+        ("theory.roll_loop", &theory.roll),
+    ] {
+        let gain = if m.gain_db.is_finite() {
+            format!("{:.0}", m.gain_db)
+        } else {
+            "∞".into()
+        };
+        ui.label(tr.fill(
+            key,
+            &[("gain", gain), ("phase", format!("{:.0}", m.phase_deg))],
+        ));
+    }
+}
+
 pub const fn crash_key(crash: Crash) -> &'static str {
     match crash {
         Crash::HardLanding => "crash.hard",
@@ -561,7 +568,7 @@ pub const fn crash_key(crash: Crash) -> &'static str {
     }
 }
 
-const fn phase_key(phase: Phase) -> &'static str {
+pub const fn phase_key(phase: Phase) -> &'static str {
     match phase {
         Phase::TakeoffRoll => "phase.takeoff",
         Phase::Rotation => "phase.rotation",
